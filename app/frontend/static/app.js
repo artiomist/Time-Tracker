@@ -87,6 +87,7 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false }
 // ------------------------------------------------------------ state
 let tree = [];            // companies with projects (including archived)
 let running = null;       // running entry or null
+let autoStopped = null;   // {message} when the server stopped the timer by itself (sleep / idle)
 let entries = [];
 let tickBase = 0, tickAt = 0;
 
@@ -122,6 +123,7 @@ async function loadTree() { tree = await api('/tree?include_archived=true'); }
 async function loadState() {
   const s = await api('/state');
   running = s.running;
+  autoStopped = s.auto_stopped;
   tickBase = running ? running.elapsed_seconds : 0;
   tickAt = performance.now();
 }
@@ -141,7 +143,7 @@ function renderTimer() {
     sel.disabled = false;
     $('#timerComment').value = '';
     btn.textContent = 'Start'; btn.classList.remove('stop'); btn.classList.add('primary');
-    info.textContent = '';
+    info.textContent = autoStopped ? autoStopped.message : '';
     $('#clock').classList.remove('running');
     $('#clock').textContent = '00:00:00';
     document.title = 'Time Tracker';

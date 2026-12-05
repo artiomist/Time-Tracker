@@ -1,8 +1,13 @@
 """Time Tracker: FastAPI backend (single process, raw sqlite3)."""
 import csv
 import io
+import os
+import re
 import subprocess
 import sys
+import threading
+import time
+from contextlib import asynccontextmanager
 from datetime import datetime, date as date_cls, time as time_cls, timedelta
 from pathlib import Path
 from typing import Optional
@@ -19,7 +24,20 @@ STATIC = Path(__file__).resolve().parents[1] / "frontend" / "static"
 EXPORT_DIR = db.ROOT / "data" / "exports"
 STEP = 15  # billing increment, minutes
 
-app = FastAPI(title="Time Tracker")
+# Auto-stop: end a running timer when the Mac goes to sleep or is left alone.
+IDLE_LIMIT = int(float(os.environ.get("TT_IDLE_MINUTES", "5")) * 60)  # seconds; 0 = idle check off
+WATCH_EVERY = 5      # seconds between checks
+SLEEP_GAP = 30       # a gap this long between two checks means the computer was asleep
+last_auto_stop = None  # {"entry_id", "end_time", "message"} of the most recent automatic stop
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    threading.Thread(target=watch_loop, name="auto-stop", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Time Tracker", lifespan=lifespan)
 db.init_db()
 
 
@@ -106,12 +124,15 @@ def entry_filters(company_id, project_id, date_from, date_to, invoiced, finished
     return (" WHERE " + " AND ".join(w)) if w else "", a
 
 
-def stop_running(conn, comment=None):
+def stop_running(conn, comment=None, at=None):
+    """Stop the running timer. `at` = the moment it really ended (auto-stop); never before the start."""
     r = conn.execute("SELECT * FROM entries WHERE end_time IS NULL").fetchone()
     if not r:
         return None
     n = now()
     start = datetime.fromisoformat(f"{r['date']}T{r['start_time']}")
+    if at is not None:
+        n = min(n, max(start, at.replace(microsecond=0)))
     secs = max(0, int((n - start).total_seconds()))
     mode = get_setting(conn, "rounding", "up")
     conn.execute(
@@ -119,6 +140,51 @@ def stop_running(conn, comment=None):
         (n.strftime("%H:%M:%S"), secs, round_minutes(secs, mode),
          (comment if comment is not None else r["comment"]).strip(), r["id"]))
     return r["id"]
+
+
+# ---------------------------------------------------------------- auto-stop (sleep / idle)
+def system_idle_seconds():
+    """Seconds since the last keyboard/mouse input (macOS only; None when unknown)."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True, timeout=3).stdout
+        vals = [int(v) for v in re.findall(r'"HIDIdleTime"\s*=\s*(\d+)', out)]
+        return min(vals) / 1e9 if vals else None
+    except Exception:
+        return None
+
+
+def auto_stop(at, reason):
+    """Stop the running timer as of `at` and remember why, so the page can say so."""
+    global last_auto_stop
+    with db.db_conn() as c:
+        eid = stop_running(c, at=at)
+        if eid is None:
+            return
+        end = get_entry(c, eid)["end_time"]
+    last_auto_stop = {"entry_id": eid, "end_time": end,
+                      "message": f"Stopped automatically at {end[:5]}: {reason}"}
+    print(f"[TIME-TRACKER] {last_auto_stop['message']}", flush=True)
+
+
+def watch_loop():
+    last = time.time()
+    while True:
+        time.sleep(WATCH_EVERY)
+        t = time.time()
+        before, last = last, t
+        try:
+            if t - before > SLEEP_GAP:  # this thread was frozen: the computer slept since `before`
+                auto_stop(datetime.fromtimestamp(before), "the computer went to sleep")
+                continue
+            if IDLE_LIMIT:
+                idle = system_idle_seconds()
+                if idle is not None and idle >= IDLE_LIMIT:
+                    auto_stop(datetime.fromtimestamp(t - idle),
+                              f"no keyboard or mouse activity for {IDLE_LIMIT // 60} min")
+        except Exception as e:  # never let the watcher die
+            print(f"[TIME-TRACKER] auto-stop check failed: {e}", flush=True)
 
 
 # ---------------------------------------------------------------- models
@@ -271,7 +337,7 @@ def state():
             running = dict(r)
             start = datetime.fromisoformat(f"{r['date']}T{r['start_time']}")
             running["elapsed_seconds"] = max(0, int((now() - start).total_seconds()))
-        return {"running": running}
+        return {"running": running, "auto_stopped": None if running else last_auto_stop}
 
 
 @app.get("/api/menu")
@@ -290,6 +356,8 @@ def menu():
 
 @app.post("/api/timer/start")
 def timer_start(body: StartIn):
+    global last_auto_stop
+    last_auto_stop = None
     with db.db_conn() as c:
         p = c.execute("SELECT archived FROM projects WHERE id=?", (body.project_id,)).fetchone()
         if not p:
@@ -305,6 +373,8 @@ def timer_start(body: StartIn):
 
 @app.post("/api/timer/stop")
 def timer_stop(body: Optional[StopIn] = None):
+    global last_auto_stop
+    last_auto_stop = None
     with db.db_conn() as c:
         eid = stop_running(c, body.comment if body else None)
         if eid is None:

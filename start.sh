@@ -6,6 +6,7 @@
 # Optional environment variables (also as trailing arguments: ./start.sh PORT=8433):
 #   PORT        port to listen on            (default: 8432)
 #   TT_DB_PATH  full path to the SQLite file (default: data/database/timetracker.db)
+#   TT_IDLE_MINUTES  stop the timer after this many minutes without keyboard/mouse input (default: 5, 0 = off)
 cd "$(dirname "$0")" || exit 1
 ROOT=$(pwd); RT="$ROOT/runtime"; VENV="$RT/venv"; VPY="$VENV/bin/python"
 LOG_PREFIX="[TIME-TRACKER]"

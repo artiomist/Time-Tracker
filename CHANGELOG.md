@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+- New icon (`favicon.svg`, also the launcher icon).
+- Auto-stop when the computer goes to sleep: the timer ends at the last moment the computer was awake.
+- Auto-stop when the computer is left alone (no keyboard/mouse input) for 5 minutes: the timer ends at the last input, so the idle time is not counted. Change with `TT_IDLE_MINUTES` (`0` turns the idle check off). Idle detection is macOS only; sleep detection works everywhere.
+- The Tracker tab shows why the timer stopped (e.g. "Stopped automatically at 14:32: the computer went to sleep"). `GET /api/state` returns it as `auto_stopped`.
+
 ## 0.2.0
 - `start.sh` rewritten to the staged launcher format (Python 3.10+ detection, venv rebuild, dependency stamp, `KEY=VALUE` arguments). Default port is now 8432.
 - Added `favicon.svg` (also used as the launcher icon).
