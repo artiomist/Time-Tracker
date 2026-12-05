@@ -1,0 +1,10 @@
+# Python
+runtime/
+__pycache__/
+*.pyc
+
+# User data (database, exports)
+data/
+
+# OS
+.DS_Store

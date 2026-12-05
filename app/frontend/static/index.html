@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Time Tracker</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Time Tracker</h1>
+  <nav>
+    <button data-tab="tracker" class="active">Tracker</button>
+    <button data-tab="setup">Companies &amp; Projects</button>
+  </nav>
+  <label class="rounding">Rounding
+    <select id="rounding">
+      <option value="up">Up to next 15 min</option>
+      <option value="nearest">Nearest 15 min</option>
+    </select>
+  </label>
+</header>
+
+<main>
+  <section id="tab-tracker">
+    <div class="card timer">
+      <div class="clock" id="clock">00:00:00</div>
+      <div class="timer-fields">
+        <select id="timerProject"></select>
+        <input id="timerComment" placeholder="What are you working on? (optional)">
+      </div>
+      <button id="timerBtn" class="btn primary big">Start</button>
+      <div id="timerInfo" class="muted timer-info"></div>
+    </div>
+
+    <div class="card">
+      <div class="filters">
+        <select id="fCompany"></select>
+        <select id="fProject"></select>
+        <label>From <input type="date" id="fFrom"></label>
+        <label>To <input type="date" id="fTo"></label>
+        <select id="fInvoiced">
+          <option value="">All entries</option>
+          <option value="no">Not invoiced</option>
+          <option value="yes">Invoiced</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn" id="addEntryBtn">+ Add entry</button>
+        <button class="btn" id="exportBtn">Export CSV</button>
+      </div>
+      <div class="totals" id="totals"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Date</th><th>Company</th><th>Project</th><th>Start</th><th>End</th>
+                <th class="num">Actual</th><th class="num">Rounded</th><th>What was done</th>
+                <th title="Invoiced">Inv.</th><th></th></tr>
+          </thead>
+          <tbody id="entriesBody"></tbody>
+        </table>
+        <div id="emptyMsg" class="muted empty" hidden>No entries yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-setup" hidden>
+    <div class="card">
+      <form id="addCompanyForm" class="inline-form">
+        <input id="newCompany" placeholder="New company name" required>
+        <button class="btn primary" type="submit">Add company</button>
+        <span class="spacer"></span>
+        <label class="check"><input type="checkbox" id="showArchived"> Show archived</label>
+      </form>
+    </div>
+    <div id="companies"></div>
+  </section>
+</main>
+
+<dialog id="dlg"></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
