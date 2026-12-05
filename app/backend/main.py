@@ -274,6 +274,20 @@ def state():
         return {"running": running}
 
 
+@app.get("/api/menu")
+def menu():
+    """Compact payload for the launcher's menu bar: running timer + projects, most recently used first."""
+    with db.db_conn() as c:
+        rows = c.execute(
+            "SELECT p.id, c.name AS company, p.name AS project, MAX(e.id) AS last"
+            " FROM projects p JOIN companies c ON c.id = p.company_id"
+            " LEFT JOIN entries e ON e.project_id = p.id"
+            " WHERE p.archived = 0 AND c.archived = 0 GROUP BY p.id"
+            " ORDER BY last IS NULL, last DESC, c.name COLLATE NOCASE, p.name COLLATE NOCASE").fetchall()
+    projects = [{"id": r["id"], "label": f"{r['company']} \u2014 {r['project']}"} for r in rows]
+    return {"running": state()["running"], "projects": projects}
+
+
 @app.post("/api/timer/start")
 def timer_start(body: StartIn):
     with db.db_conn() as c:

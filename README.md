@@ -4,7 +4,7 @@ Small self-hosted time tracker for client projects. FastAPI + SQLite + vanilla J
 
 ## Run
 ```
-./start.sh            # http://127.0.0.1:8430  (override with PORT=...)
+./start.sh            # http://127.0.0.1:8432  (override with PORT=...)
 ```
 First start creates `runtime/venv` and installs the dependencies.
 
@@ -25,4 +25,18 @@ SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY
 ```
 
 ## Launcher
-Command: `<path>/Time-Tracker/start.sh`, URL `http://127.0.0.1:8430`.
+Command `./start.sh`, port 8432, icon `app/frontend/static/favicon.svg`.
+
+Start/stop from the menu bar. All calls are plain JSON over HTTP:
+- `GET  /api/menu` -> `{"running": {...,"elapsed_seconds":N,"company_name","project_name"} | null, "projects": [{"id","label"}]}` (most recently used first)
+- `POST /api/timer/start` with `{"project_id": 3}` (stops the running timer first)
+- `POST /api/timer/stop`
+
+```python
+import requests
+BASE = "http://127.0.0.1:8432"
+m = requests.get(f"{BASE}/api/menu", timeout=2).json()
+# running: show "Stop: <label> (hh:mm)"; else one "Start: <label>" item per project
+requests.post(f"{BASE}/api/timer/start", json={"project_id": pid}, timeout=2)
+requests.post(f"{BASE}/api/timer/stop", timeout=2)
+```

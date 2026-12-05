@@ -1,6 +1,6 @@
 # CLAUDE.md: Time Tracker
 
-Self-hosted, local-only time tracker. Port 8430.
+Self-hosted, local-only time tracker. Port 8432.
 
 ## Stack and conventions
 - FastAPI single process, raw `sqlite3` (no ORM), one vanilla JS page. No npm, no build step.
