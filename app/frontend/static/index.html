@@ -12,7 +12,7 @@
 </head>
 <body>
 <header>
-  <h1>Time Tracker</h1>
+  <h1><img class="app-icon" src="/static/favicon.svg" alt="" width="24" height="24"><span>Time Tracker</span> <span class="ver" id="appVersion"></span></h1>
   <nav>
     <button data-tab="tracker" class="active">Tracker</button>
     <button data-tab="setup">Companies &amp; Projects</button>
@@ -22,6 +22,9 @@
       <option value="up">Up to next 15 min</option>
       <option value="nearest">Nearest 15 min</option>
     </select>
+  </label>
+  <label class="check" title="End the running timer at the moment the computer goes to sleep">
+    <input type="checkbox" id="stopOnSleep"> Stop on sleep
   </label>
 </header>
 

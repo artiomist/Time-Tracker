@@ -10,8 +10,10 @@
 body { margin: 0; background: var(--bg); color: var(--text);
        font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
 header { display: flex; align-items: center; gap: 20px; padding: 12px 20px; background: var(--card);
-         border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
-h1 { font-size: 16px; margin: 0; }
+         border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+h1 { font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px; }
+.app-icon { width: 24px; height: 24px; border-radius: 6px; }
+.ver { font-size: 12px; font-weight: 400; color: var(--muted); }
 nav { display: flex; gap: 4px; flex: 1; }
 nav button { border: 0; background: none; color: var(--muted); padding: 6px 12px; border-radius: 6px;
              font: inherit; cursor: pointer; }
@@ -31,6 +33,13 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .btn.stop { background: var(--danger); border-color: var(--danger); color: #fff; }
 .link { border: 0; background: none; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 6px; }
 .link.danger { color: var(--danger); }
+.icon-btn { border: 0; background: none; color: var(--muted); padding: 5px; border-radius: 6px; cursor: pointer;
+            line-height: 0; vertical-align: middle; }
+.icon-btn:hover { background: var(--bg); color: var(--text); }
+.icon-btn.danger:hover { color: var(--danger); }
+.icon-btn.resume { color: var(--run); }
+.icon-btn:focus-visible { outline: 2px solid var(--accent); }
+.ico { display: inline-flex; }
 .muted { color: var(--muted); }
 .spacer { flex: 1; }
 

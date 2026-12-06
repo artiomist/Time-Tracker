@@ -10,6 +10,19 @@ const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(
 const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } };
 
+// Inline icons (Feather-style, drawn in currentColor). Static markup only.
+const ICONS = {
+  edit: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+  play: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="7 4 20 12 7 20"/></svg>',
+};
+function iconBtn(name, label, cls, onclick) {
+  const ico = document.createElement('span');
+  ico.className = 'ico';
+  ico.innerHTML = ICONS[name];
+  return h('button', { class: ('icon-btn ' + cls).trim(), title: label, 'aria-label': label, onclick }, ico);
+}
+
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -89,6 +102,7 @@ let tree = [];            // companies with projects (including archived)
 let running = null;       // running entry or null
 let autoStopped = null;   // {message} when the server stopped the timer by itself (sleep / idle)
 let entries = [];
+let resumable = null;    // {id, until} the last entry can be resumed until `until` (performance.now() scale)
 let tickBase = 0, tickAt = 0;
 
 const activeTree = () => tree.filter(c => !c.archived)
@@ -124,6 +138,7 @@ async function loadState() {
   const s = await api('/state');
   running = s.running;
   autoStopped = s.auto_stopped;
+  resumable = s.resumable ? { id: s.resumable.entry_id, until: performance.now() + s.resumable.seconds_left * 1000 } : null;
   tickBase = running ? running.elapsed_seconds : 0;
   tickAt = performance.now();
 }
@@ -151,6 +166,7 @@ function renderTimer() {
 }
 
 function tick() {
+  if (resumable && performance.now() >= resumable.until) { resumable = null; renderEntries(); }
   if (!running) return;
   const s = tickBase + Math.floor((performance.now() - tickAt) / 1000);
   $('#clock').textContent = hms(s);
@@ -171,10 +187,18 @@ async function toggleTimer() {
   });
 }
 
+async function resumeEntry(e) {
+  await act(async () => {
+    await api(`/entries/${e.id}/resume`, { method: 'POST' });
+    await loadState(); renderTimer(); tick(); await loadEntries();
+  });
+}
+
 async function resync() {
-  const before = running ? running.id : null;
+  const before = running ? running.id : null, resBefore = resumable ? resumable.id : null;
   try { await loadState(); } catch { return; }
   if ((running ? running.id : null) !== before) { renderTimer(); loadEntries(); }
+  else if ((resumable ? resumable.id : null) !== resBefore) renderEntries();
 }
 
 // ------------------------------------------------------------ entries
@@ -230,8 +254,9 @@ function renderEntries() {
     h('td', {}, e.end_time ? h('input', { type: 'checkbox', checked: !!e.invoiced,
       onchange: ev => act(async () => { await api('/entries/' + e.id, { method: 'PATCH', body: { invoiced: ev.target.checked } }); await loadEntries(); }) }) : null),
     h('td', { class: 'actions' },
-      h('button', { class: 'link', onclick: () => entryDialog(e) }, 'Edit'),
-      h('button', { class: 'link danger', onclick: () => deleteEntry(e) }, 'Delete')))));
+      resumable && resumable.id === e.id ? iconBtn('play', 'Resume this entry', 'resume', () => resumeEntry(e)) : null,
+      iconBtn('edit', 'Edit', '', () => entryDialog(e)),
+      iconBtn('trash', 'Delete', 'danger', () => deleteEntry(e))))));
 }
 
 async function entryDialog(e) {
@@ -293,13 +318,13 @@ function renderSetup() {
         h('span', { class: 'spacer' }),
         h('button', { class: 'link', onclick: () => renameCompany(c) }, 'Rename'),
         h('button', { class: 'link', onclick: () => patch('/companies/' + c.id, { archived: !c.archived }) }, c.archived ? 'Restore' : 'Archive'),
-        h('button', { class: 'link danger', onclick: () => remove('/companies/' + c.id, `company "${c.name}"`) }, 'Delete')),
+        iconBtn('trash', 'Delete company', 'danger', () => remove('/companies/' + c.id, `company "${c.name}"`))),
       projs.map(p => h('div', { class: 'proj-row' + (p.archived ? ' archived' : '') },
         h('span', { class: 'name' }, p.name),
         h('span', { class: 'muted' }, p.hourly_rate != null ? `${money(p.hourly_rate)} / h` : 'no rate'),
-        h('button', { class: 'link', onclick: () => editProject(p) }, 'Edit'),
+        iconBtn('edit', 'Edit project', '', () => editProject(p)),
         h('button', { class: 'link', onclick: () => patch('/projects/' + p.id, { archived: !p.archived }) }, p.archived ? 'Restore' : 'Archive'),
-        h('button', { class: 'link danger', onclick: () => remove('/projects/' + p.id, `project "${p.name}"`) }, 'Delete'))),
+        iconBtn('trash', 'Delete project', 'danger', () => remove('/projects/' + p.id, `project "${p.name}"`)))),
       c.archived ? null : h('form', { class: 'add-proj', onsubmit: ev => {
         ev.preventDefault();
         if (!nameIn.value.trim()) return;
@@ -356,6 +381,11 @@ $('#rounding').addEventListener('change', () => act(async () => {
   await api('/settings', { method: 'PUT', body: { rounding: $('#rounding').value } });
   await loadEntries();
 }));
+$('#stopOnSleep').addEventListener('change', async ev => {
+  const box = ev.target;
+  try { await api('/settings', { method: 'PUT', body: { stop_on_sleep: box.checked } }); }
+  catch (e) { box.checked = !box.checked; alert(e.message); }
+});
 $('#addCompanyForm').addEventListener('submit', ev => {
   ev.preventDefault();
   const name = $('#newCompany').value.trim();
@@ -367,6 +397,8 @@ $('#addCompanyForm').addEventListener('submit', ev => {
   await act(async () => {
     const [, , s] = await Promise.all([loadTree(), loadState(), api('/settings')]);
     $('#rounding').value = s.rounding;
+    $('#stopOnSleep').checked = !!s.stop_on_sleep;
+    $('#appVersion').textContent = 'v' + s.version;
     renderFilterSelects(); renderTimer(); renderSetup(); tick();
     await loadEntries();
   });

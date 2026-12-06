@@ -12,8 +12,10 @@ First start creates `runtime/venv` and installs the dependencies.
 ## Use
 - **Companies & Projects** tab: create companies, add projects (optional hourly rate), archive/rename/delete.
 - **Tracker** tab: pick a project, optionally type what you're doing, press **Start / Stop**. Starting a new timer stops the running one. The timer is stored in the database, so closing the window does not lose it.
-- The timer stops by itself when the Mac goes to sleep, or when nobody touched the keyboard or mouse for 5 minutes (it ends at the last activity, so the idle time is not billed). Change the limit with `./start.sh TT_IDLE_MINUTES=10`, or `TT_IDLE_MINUTES=0` to turn it off. The page says why it stopped.
-- Forgot to start? **+ Add entry** (or **Edit** on any row) to set date, start, end, comment.
+- The timer stops by itself when nobody touched the keyboard or mouse for 5 minutes (it ends at the last activity, so the idle time is not billed). Change the limit with `./start.sh TT_IDLE_MINUTES=10`, or `TT_IDLE_MINUTES=0` to turn it off.
+- Tick **Stop on sleep** (header, off by default) to also end the timer when the Mac goes to sleep; it ends at the moment the Mac fell asleep. The page says why a timer stopped.
+- **Resume** (play icon on the last row): for 15 minutes after the last entry ended, it reopens that entry and the timer keeps running on the same row. The gap between the stop and the resume counts as time worked. Not offered for invoiced entries.
+- Forgot to start? **+ Add entry** (or the pencil icon on any row) to set date, start, end, comment.
 - Rounding (header): *up* to the next 15 min (default) or *nearest* 15 min. Changing it re-rounds entries not yet marked invoiced.
 - Tick **Inv.** once an entry is on an invoice; filter by "Not invoiced" to build the next one.
 - **Export CSV** writes the filtered entries to `data/exports/` and reveals the file in Finder.

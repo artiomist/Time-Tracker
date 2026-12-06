@@ -23,6 +23,11 @@ import db
 STATIC = Path(__file__).resolve().parents[1] / "frontend" / "static"
 EXPORT_DIR = db.ROOT / "data" / "exports"
 STEP = 15  # billing increment, minutes
+RESUME_WINDOW = 15 * 60  # the last entry can be resumed for this long after it ended (seconds)
+try:
+    VERSION = (db.ROOT / "VERSION.md").read_text().strip()
+except OSError:
+    VERSION = "unknown"
 
 # Auto-stop: end a running timer when the Mac goes to sleep or is left alone.
 IDLE_LIMIT = int(float(os.environ.get("TT_IDLE_MINUTES", "5")) * 60)  # seconds; 0 = idle check off
@@ -90,6 +95,16 @@ def get_setting(conn, key, default):
     return r["value"] if r else default
 
 
+def set_setting(conn, key, value):
+    conn.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def stop_on_sleep_enabled():
+    with db.db_conn() as c:
+        return get_setting(c, "stop_on_sleep", "0") == "1"
+
+
 ENTRY_SQL = """
 SELECT e.id, e.project_id, e.date, e.start_time, e.end_time, e.duration_seconds,
        e.rounded_minutes, e.comment, e.invoiced,
@@ -142,6 +157,22 @@ def stop_running(conn, comment=None, at=None):
     return r["id"]
 
 
+def last_entry(conn):
+    """The most recent entry overall (same order as the list: newest date, then start time)."""
+    return conn.execute("SELECT * FROM entries ORDER BY date DESC, start_time DESC, id DESC LIMIT 1").fetchone()
+
+
+def resume_seconds_left(r):
+    """Seconds left to resume entry `r`: finished, not invoiced, ended less than 15 min ago. 0 = not resumable."""
+    if r is None or r["end_time"] is None or r["invoiced"]:
+        return 0
+    start = datetime.fromisoformat(f"{r['date']}T{r['start_time']}")
+    ended_ago = (now() - (start + timedelta(seconds=r["duration_seconds"] or 0))).total_seconds()
+    if ended_ago < 0:  # ends in the future (manual entry): nothing to resume yet
+        return 0
+    return max(0, int(RESUME_WINDOW - ended_ago))
+
+
 # ---------------------------------------------------------------- auto-stop (sleep / idle)
 def system_idle_seconds():
     """Seconds since the last keyboard/mouse input (macOS only; None when unknown)."""
@@ -175,7 +206,7 @@ def watch_loop():
         t = time.time()
         before, last = last, t
         try:
-            if t - before > SLEEP_GAP:  # this thread was frozen: the computer slept since `before`
+            if t - before > SLEEP_GAP and stop_on_sleep_enabled():  # frozen thread: the computer slept since `before`
                 auto_stop(datetime.fromtimestamp(before), "the computer went to sleep")
                 continue
             if IDLE_LIMIT:
@@ -228,7 +259,8 @@ class EntryPatch(BaseModel):
     invoiced: Optional[bool] = None
 
 class SettingsIn(BaseModel):
-    rounding: str
+    rounding: Optional[str] = None
+    stop_on_sleep: Optional[bool] = None
 
 
 def clean_name(s):
@@ -332,12 +364,17 @@ def delete_project(pid: int):
 def state():
     with db.db_conn() as c:
         r = c.execute(ENTRY_SQL + " WHERE e.end_time IS NULL").fetchone()
-        running = None
+        running, resumable = None, None
         if r:
             running = dict(r)
             start = datetime.fromisoformat(f"{r['date']}T{r['start_time']}")
             running["elapsed_seconds"] = max(0, int((now() - start).total_seconds()))
-        return {"running": running, "auto_stopped": None if running else last_auto_stop}
+        else:
+            last = last_entry(c)
+            left = resume_seconds_left(last)
+            if left:
+                resumable = {"entry_id": last["id"], "seconds_left": left}
+        return {"running": running, "auto_stopped": None if running else last_auto_stop, "resumable": resumable}
 
 
 @app.get("/api/menu")
@@ -380,6 +417,25 @@ def timer_stop(body: Optional[StopIn] = None):
         if eid is None:
             raise HTTPException(409, "No timer is running")
         return get_entry(c, eid)
+
+
+@app.post("/api/entries/{entry_id}/resume")
+def resume_entry(entry_id: int):
+    """Reopen the last entry (timer runs again on the same row) if it ended less than 15 minutes ago."""
+    global last_auto_stop
+    with db.db_conn() as c:
+        if c.execute("SELECT 1 FROM entries WHERE end_time IS NULL").fetchone():
+            raise HTTPException(409, "A timer is already running")
+        if not c.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone():
+            raise HTTPException(404, "Entry not found")
+        last = last_entry(c)
+        if last["id"] != entry_id:
+            raise HTTPException(409, "Only the last entry can be resumed")
+        if not resume_seconds_left(last):
+            raise HTTPException(409, "This entry can no longer be resumed (it ended more than 15 minutes ago, or it is invoiced)")
+        c.execute("UPDATE entries SET end_time=NULL, duration_seconds=NULL, rounded_minutes=NULL WHERE id=?", (entry_id,))
+    last_auto_stop = None
+    return state()
 
 
 # ---------------------------------------------------------------- entries
@@ -455,22 +511,27 @@ def delete_entry(entry_id: int):
 @app.get("/api/settings")
 def get_settings():
     with db.db_conn() as c:
-        return {"rounding": get_setting(c, "rounding", "up")}
+        return {"rounding": get_setting(c, "rounding", "up"),
+                "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
+                "version": VERSION}
 
 
 @app.put("/api/settings")
 def put_settings(body: SettingsIn):
-    if body.rounding not in ("up", "nearest"):
+    if body.rounding is not None and body.rounding not in ("up", "nearest"):
         raise HTTPException(422, "rounding must be 'up' or 'nearest'")
     with db.db_conn() as c:
-        c.execute("INSERT INTO settings(key,value) VALUES('rounding',?) "
-                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (body.rounding,))
-        # Re-round entries not yet invoiced; invoiced ones stay untouched.
-        for r in c.execute("SELECT id, duration_seconds FROM entries "
-                           "WHERE invoiced=0 AND end_time IS NOT NULL").fetchall():
-            c.execute("UPDATE entries SET rounded_minutes=? WHERE id=?",
-                      (round_minutes(r["duration_seconds"], body.rounding), r["id"]))
-    return {"rounding": body.rounding}
+        if body.stop_on_sleep is not None:
+            set_setting(c, "stop_on_sleep", "1" if body.stop_on_sleep else "0")
+        if body.rounding is not None:
+            set_setting(c, "rounding", body.rounding)
+            # Re-round entries not yet invoiced; invoiced ones stay untouched.
+            for r in c.execute("SELECT id, duration_seconds FROM entries "
+                               "WHERE invoiced=0 AND end_time IS NOT NULL").fetchall():
+                c.execute("UPDATE entries SET rounded_minutes=? WHERE id=?",
+                          (round_minutes(r["duration_seconds"], body.rounding), r["id"]))
+        return {"rounding": get_setting(c, "rounding", "up"),
+                "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1"}
 
 
 @app.post("/api/export")

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+- The top bar shows the app icon and the version number next to the title (`GET /api/settings` now also returns `version`, read from `VERSION.md`).
+- New **Stop on sleep** checkbox in the top bar. It is **off by default**: until it is ticked, a sleeping computer no longer ends the running timer (the idle check is separate and unchanged). Stored as the `stop_on_sleep` setting; `GET/PUT /api/settings` carry `stop_on_sleep`, and `PUT` now accepts either field on its own.
+- Edit and Delete are icon buttons (entries table, projects, company delete).
+- **Resume** button (play icon) on the last entry while it ended less than 15 minutes ago, it is not invoiced and no timer is running. It reopens that same entry, so the timer continues on the same row and the gap counts as time worked. New `POST /api/entries/{id}/resume`; `GET /api/state` returns `resumable` (`entry_id`, `seconds_left`) or `null`.
+
 ## 0.3.1
 - Updated icon set: new `favicon.svg` (also the launcher icon), plus `favicon.ico`, `favicon-32.png`, `apple-touch-icon.png`, `icon-512.png` and `app-icon-128.png` in `app/frontend/static/`; `index.html` links the PNG, ICO and Apple touch icons.
 - New `start.sh` (bash launcher with `--check`, `--no-browser`, `--reset-venv`, startup log in `runtime/logs/start.log`). The port setting is now `TT_PORT` (was `PORT`); the AK App Launcher's `AK_PORT` wins over both.
