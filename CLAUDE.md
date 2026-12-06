@@ -4,17 +4,17 @@ Self-hosted, local-only time tracker. Port 8432.
 
 ## Stack and conventions
 - FastAPI single process, raw `sqlite3` (no ORM), one vanilla JS page. No npm, no build step.
-- Run with `./start.sh` (uvicorn, `--app-dir app/backend`).
+- Run with `./start.sh` (macOS/Linux) or `start.bat` (Windows); uvicorn, `--app-dir app/backend`. Keep the two launchers in step: same stages, same messages. `.gitattributes` pins LF / CRLF.
 - Do not create empty folders or unnecessary files. `data/` and `runtime/` are created at runtime and git-ignored.
 - Bump `VERSION.md` and add a `CHANGELOG.md` entry for every change.
 
 ## Layout
-- `app/backend/main.py`: all API routes, rounding logic. `db.py`: schema, connection (`db_conn()` context manager).
+- `app/backend/main.py`: all API routes, rounding logic. `db.py`: schema, `MIGRATIONS` (columns added after 0.5.0), connection (`db_conn()` context manager). `invoice.py`: Excel/PDF rendering from a snapshot dict. `updater.py`: stdlib-only GitHub updater plus small launcher helpers (`sig`, `online`, `portbusy`).
 - `app/frontend/static/`: `index.html`, `app.js`, `style.css`.
-- `data/database/timetracker.db`, `data/exports/*.csv`: user data.
+- `data/database/timetracker.db`, `data/exports/*.csv`, `data/invoices/*`: user data.
 
 ## Data model
-`companies` → `projects` (hourly_rate optional) → `entries` (date, start/end local time, duration_seconds, rounded_minutes, comment, invoiced). `end_time IS NULL` = running; a unique partial index allows only one. `invoice_view` is the flat view for invoicing.
+`companies` (bill-to contact/address, invoice language) → `projects` (hourly_rate optional, optional bill-to override) → `entries` (date, start/end local time, duration_seconds, rounded_minutes, comment, invoiced, invoiced_on, paid, paid_on, invoice_id). `invoices` holds one row per export with a JSON `snapshot` the files are rendered from. `end_time IS NULL` = running; a unique partial index allows only one. `invoice_view` is the flat view for invoicing.
 
 ## Rules
 - `rounded_minutes` is stored per entry (multiple of 15). Mode `up` = ceil, `nearest` = round, minimum 15. Changing the mode re-rounds only non-invoiced entries.
@@ -25,3 +25,6 @@ Self-hosted, local-only time tracker. Port 8432.
 - The version shown in the header comes from `VERSION.md` via `GET /api/settings`.
 - Settings (rounding, `stop_on_sleep`, `time_format` = `24h`|`12h`, default 24h) live in the `settings` table and are edited in the gear popup. Times are always stored and sent as 24h `HH:MM`; `time_format` only changes display and the text time fields in the entry dialog (`fmtTime`, `parseTimeInput` in `app.js`).
 - The date/project summary rows in the entries table are built in `groupRows()` on the client from the already-filtered list. They are display only: never feed them to totals, export or the API.
+- Invoices: `POST /api/invoices` takes entry ids (client sends the visible, finished, not-invoiced ones), groups them by date (one line per date, rounded minutes, project rate, `Decimal` half-up money), allocates the number inside one `BEGIN IMMEDIATE` transaction (`invoice_last_seq` setting, `invoices.seq` and `number` UNIQUE, numbers never reused) and renders the files before committing, so a render error saves nothing. Entries with an `invoice_id` cannot be un-invoiced one by one; delete the invoice. An invoice is paid when all its entries are paid (`sync_invoice_paid`). Nothing about the issuer or client is hardcoded: it comes from the `invoice_profile` setting and the company/project; only fixed labels live in `invoice.py` (en/fr).
+- Updates: `updater.py` runs from the launchers (`auto`/`check`, last output line `RESULT:<code>`) and from the app (`/api/update`, `/api/update/apply`, restart by `os.execv`; on Windows exit code 75, which `start.bat` answers by starting over). Never overwrite `data/`, `runtime/`, `.git/`.
+- Frontend gotcha: `replaceChildren` and `append` take nodes, not arrays: spread them (`...list.map(...)`). `h()` flattens its own children.

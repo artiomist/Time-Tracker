@@ -1,2 +1,3 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Launchers must keep their line endings, or they fail on the other platform.
+*.sh  text eol=lf
+*.bat text eol=crlf

@@ -7,6 +7,7 @@
 #   ./start.sh --check          run every setup step, then stop WITHOUT starting the app
 #   ./start.sh --no-browser     do not open a browser / window
 #   ./start.sh --reset-venv     delete the virtual environment and rebuild it
+#   ./start.sh --no-update      do not look for a GitHub update on this start
 #
 # Settings (as KEY=VALUE arguments):
 #   TT_PORT            port to listen on                                (default: 8432)
@@ -14,7 +15,10 @@
 #   TT_IDLE_MINUTES      stop the timer after this many minutes without keyboard/mouse input (default: 5, 0 = off)
 #   TT_PYTHON       use this Python interpreter                       (default: first 3.10+ found)
 #   TT_VENV         use another virtual-environment folder             (default: <root>/runtime/venv)
-#   TT_OFFLINE      1 = never touch the network (skip pip)             (default: 0)
+#   TT_OFFLINE      1 = never touch the network (skip pip and the update check)   (default: 0)
+#   TT_AUTO_UPDATE       0 = never update on start (the check in Settings still works)   (default: 1)
+#   TT_GITHUB_REPO       "owner/repo" to update from (default: the git "origin" remote, else Settings)
+#   TT_GITHUB_TOKEN      token with read access, only for a private repository
 #
 # Started by the AK App Launcher, AK_PORT (the port to listen on; it wins over every other
 # port setting) and AK_LAUNCHER=1 (the launcher opens its own window, so no browser) are set.
@@ -31,7 +35,7 @@ ENV_PREFIX="TT"
 PORT_VAR="TT_PORT"             # '' = this app's port is not set here
 DEFAULT_PORT="8432"
 MIN_PY_MAJOR=3; MIN_PY_MINOR=10
-CHECK_MODULES="fastapi uvicorn"   # modules that must import after installation
+CHECK_MODULES="fastapi uvicorn openpyxl reportlab"   # modules that must import after installation
 VERSION_FILE="VERSION.md"
 
 ROOT_DIR="$(pwd)"
@@ -64,12 +68,13 @@ apply_args() {
 open_url() { "$OPEN_CMD" "$1" >/dev/null 2>&1 || true; }   # an app may redefine this (see Data Inventory)
 
 # ── Arguments, pass 1: flags (KEY=VALUE pairs are applied after the settings file is loaded) ──
-DRY_RUN=0; OPEN_BROWSER=1; RESET_VENV=0; PASS_ARGS=""
+DRY_RUN=0; OPEN_BROWSER=1; RESET_VENV=0; NO_UPDATE=0; PASS_ARGS=""
 for arg in "$@"; do
   case "$arg" in
     --check)       DRY_RUN=1 ;;
     --no-browser)  OPEN_BROWSER=0 ;;
     --reset-venv)  RESET_VENV=1 ;;
+    --no-update)   NO_UPDATE=1 ;;
     -h|--help)     awk '/^# ─/{n++; next} n==1{print substr($0,3)}' "$SELF"; exit 0 ;;
     --*)           printf 'Unknown option: %s (see ./start.sh --help)\n' "$arg" >&2; exit 2 ;;
     *=*)           ;;
@@ -224,6 +229,35 @@ blank; say "[5/6] Optional features and environment checks..."
 # Optional features never stop the app: report what is (not) available and how to enable it.
 # (An app's own required downloads, e.g. models, may stop here with a clear message.)
 ok "Database: ${TT_DB_PATH:-$ROOT_DIR/data/database/timetracker.db}"
+ok "Invoices are saved in: $ROOT_DIR/data/invoices"
+
+# GitHub update: the repository comes from TT_GITHUB_REPO, the git "origin" remote, or Settings.
+# updater.py prints human lines plus a final "RESULT:<code>" line (it never stops the launcher).
+say "  GitHub update check..."
+if [ "$NO_UPDATE" = "1" ]; then
+  note "Skipped (--no-update)."
+else
+  UPD_MODE="auto"; [ "$DRY_RUN" != "1" ] || UPD_MODE="check"     # --check only looks, it never installs
+  UPD_OUT="$("$VPY" "$ROOT_DIR/app/backend/updater.py" "$UPD_MODE" 2>&1 || true)"
+  UPD_RESULT=""
+  while IFS= read -r line; do
+    case "$line" in
+      RESULT:*) UPD_RESULT="${line#RESULT:}" ;;
+      '') ;;
+      *) say "$line" ;;
+    esac
+  done <<UPD_EOF
+$UPD_OUT
+UPD_EOF
+  case "$UPD_RESULT" in
+    updated)   ok "Update installed. Restarting $APP_NAME with the new version..."; blank
+               exec env TT_JUST_UPDATED=1 "$SELF" "$@" ;;
+    available) warn "An update is available (not installed because of --check)." ;;
+    current)   ok "No update needed." ;;
+    error)     warn "The update did not run (the app starts as it is)." ;;
+    *)         note "Updates: $UPD_RESULT" ;;
+  esac
+fi
 
 # ── 6. Start ─────────────────────────────────────────────────────────────────
 blank; say "[6/6] Starting $APP_NAME..."

@@ -4,10 +4,28 @@ Small self-hosted time tracker for client projects. FastAPI + SQLite + vanilla J
 
 ## Run
 ```
-./start.sh            # http://127.0.0.1:8432  (override with TT_PORT=...)
+./start.sh            # macOS / Linux, http://127.0.0.1:8432  (override with TT_PORT=...)
+start.bat             # Windows, same stages and messages
 ./start.sh --check    # run every setup step, then stop without starting the app
 ```
-First start creates `runtime/venv` and installs the dependencies.
+First start creates `runtime/venv` and installs the dependencies. Options (both launchers): `--check`, `--no-browser`, `--reset-venv`, `--no-update`, `KEY=VALUE`. On Windows write the pair in quotes in PowerShell: `.\start.bat "TT_PORT=9000"`. Python 3.10+ is required (`winget install Python.Python.3.12` on Windows).
+
+## Install from GitHub in one line
+Replace `OWNER/REPO` with your repository (it must have `VERSION.md` in the root).
+```
+# macOS / Linux, with git (recommended: updates then use git pull)
+git clone https://github.com/OWNER/REPO.git && cd REPO && ./start.sh
+
+# macOS / Linux, without git
+curl -L https://github.com/OWNER/REPO/archive/HEAD.tar.gz | tar xz && cd REPO-* && ./start.sh
+
+# Windows (PowerShell), with git
+git clone https://github.com/OWNER/REPO.git; cd REPO; .\start.bat
+```
+Private repository: `gh repo clone OWNER/REPO` (GitHub CLI) or a clone URL with your token, and set `TT_GITHUB_TOKEN` for updates.
+
+## Updates
+On every start the launcher looks at `VERSION.md` on the repository's default branch. If it is higher, it installs the update (`git pull --ff-only` in a clone; otherwise it downloads the branch zip, saves the old files in `runtime/backups/` and copies the new ones over, never touching `data/`) and restarts itself. The repository is read from `TT_GITHUB_REPO`, else the git `origin` remote, else **Settings > GitHub repository**. **Settings** also has *Check now* and *Update and restart* (the header shows a green badge when an update is waiting). Turn it off with `--no-update` or `TT_AUTO_UPDATE=0`. Release a new version by bumping `VERSION.md` and pushing.
 
 ## Use
 - **Companies & Projects** tab: create companies, add projects (optional hourly rate), archive/rename/delete.
@@ -18,7 +36,15 @@ First start creates `runtime/venv` and installs the dependencies.
 - Forgot to start? **+ Add entry** (or the pencil icon on any row) to set date, start, end, comment.
 - **Settings** (gear icon, top right): rounding *up* to the next 15 min (default) or *nearest* 15 min (changing it re-rounds entries not yet marked invoiced), **Stop on sleep**, and the time format (24-hour by default, or AM/PM).
 - When a day has two or more entries for the same project, a greyed summary row above them shows the summed actual and rounded time and the comments joined. It is only a display grouping: totals, CSV and the database are unchanged.
-- Tick **Inv.** once an entry is on an invoice; filter by "Not invoiced" to build the next one.
+- **Reset filters** (orange) clears every filter and only shows while one is on.
+- Tick **Inv.** by hand for an entry you invoiced elsewhere; entries exported by the app are locked to their invoice. **Paid** records that the client paid.
+
+## Invoices
+1. **Invoices > Invoice settings**: your name, address, website, email, currency and the texts printed on the invoice (in English and in French). **Invoices > Numbering** (or the first export) asks for prefix, digits and the first number.
+2. **Companies & Projects > edit company**: contact person, address and invoice language of the client. A project may override contact and address. The project needs an hourly rate.
+3. **Tracker**: filter on one project (and dates if you like). **Export as invoice (N)** takes the visible entries that are not invoiced yet, one line per date with the rounded time, and creates the Excel and/or PDF in `data/invoices/`.
+4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused.
+PDF text uses a system Unicode font when one is found (Arial, DejaVu...), otherwise Helvetica, which covers French and other Western European names.
 - **Export CSV** writes the filtered entries to `data/exports/` and reveals the file in Finder.
 
 ## Database
@@ -26,7 +52,8 @@ First start creates `runtime/venv` and installs the dependencies.
 ```sql
 SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY date;
 -- columns: entry_id, company_name, project_name, date, start_time, end_time,
---          actual_minutes, rounded_minutes, rounded_hours, hourly_rate, amount, comment, invoiced
+--          actual_minutes, rounded_minutes, rounded_hours, hourly_rate, amount, comment,
+--          invoiced, invoiced_on, invoice_number, paid, paid_on
 ```
 
 ## Launcher

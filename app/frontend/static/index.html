@@ -15,8 +15,10 @@
   <h1><img class="app-icon" src="/static/favicon.svg" alt="" width="24" height="24"><span>Time Tracker</span> <span class="ver" id="appVersion"></span></h1>
   <nav>
     <button data-tab="tracker" class="active">Tracker</button>
+    <button data-tab="invoices">Invoices</button>
     <button data-tab="setup">Companies &amp; Projects</button>
   </nav>
+  <button id="updBadge" class="update-badge" hidden></button>
   <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings"></button>
 </header>
 
@@ -43,7 +45,9 @@
           <option value="no">Not invoiced</option>
           <option value="yes">Invoiced</option>
         </select>
+        <button class="btn reset" id="resetFilters" hidden>&#10005; Reset filters</button>
         <span class="spacer"></span>
+        <button class="btn" id="invoiceBtn" hidden>Export as invoice</button>
         <button class="btn" id="addEntryBtn">+ Add entry</button>
         <button class="btn" id="exportBtn">Export CSV</button>
       </div>
@@ -53,11 +57,38 @@
           <thead>
             <tr><th>Date</th><th>Company</th><th>Project</th><th>Start</th><th>End</th>
                 <th class="num">Actual</th><th class="num">Rounded</th><th>What was done</th>
-                <th title="Invoiced">Inv.</th><th></th></tr>
+                <th title="Put on an invoice">Inv.</th><th title="Paid by the client">Paid</th><th></th></tr>
           </thead>
           <tbody id="entriesBody"></tbody>
         </table>
         <div id="emptyMsg" class="muted empty" hidden>No entries yet.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-invoices" hidden>
+    <div class="card">
+      <div class="filters">
+        <select id="invStatus">
+          <option value="">All invoices</option>
+          <option value="unpaid">Unpaid</option>
+          <option value="paid">Paid</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn" id="invNumberingBtn">Numbering</button>
+        <button class="btn" id="invSettingsBtn">Invoice settings</button>
+      </div>
+      <div class="totals" id="invTotals"></div>
+      <div id="invSetupMsg" class="notice" hidden></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Invoice</th><th>Client</th><th>Invoice date</th><th>Prepared</th>
+                <th class="num">Hours</th><th class="num">Amount</th><th>Paid</th><th>Files</th><th></th></tr>
+          </thead>
+          <tbody id="invBody"></tbody>
+        </table>
+        <div id="invEmpty" class="muted empty" hidden>No invoices yet. In the Tracker tab, filter on one company and one project, then press "Export as invoice".</div>
       </div>
     </div>
   </section>
@@ -76,6 +107,7 @@
 </main>
 
 <dialog id="dlg"></dialog>
+<div id="toast" class="toast" hidden></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

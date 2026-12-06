@@ -11,7 +11,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS companies (
     id       INTEGER PRIMARY KEY,
     name     TEXT NOT NULL UNIQUE,
-    archived INTEGER NOT NULL DEFAULT 0
+    archived INTEGER NOT NULL DEFAULT 0,
+    invoice_person  TEXT NOT NULL DEFAULT '',  -- "Bill to" contact
+    invoice_address TEXT NOT NULL DEFAULT '',  -- "Bill to" address (multi-line)
+    language        TEXT NOT NULL DEFAULT ''   -- invoice language: '' = default, 'en' or 'fr'
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -20,6 +23,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name        TEXT NOT NULL,
     hourly_rate REAL,
     archived    INTEGER NOT NULL DEFAULT 0,
+    invoice_person  TEXT NOT NULL DEFAULT '',  -- optional override of the company's contact
+    invoice_address TEXT NOT NULL DEFAULT '',  -- optional override of the company's address
     UNIQUE (company_id, name)
 );
 
@@ -34,7 +39,11 @@ CREATE TABLE IF NOT EXISTS entries (
     duration_seconds INTEGER,                  -- actual time
     rounded_minutes  INTEGER,                  -- billable time, multiple of 15
     comment          TEXT NOT NULL DEFAULT '',
-    invoiced         INTEGER NOT NULL DEFAULT 0
+    invoiced         INTEGER NOT NULL DEFAULT 0,
+    paid             INTEGER NOT NULL DEFAULT 0,
+    invoiced_on      TEXT,                     -- YYYY-MM-DD, when it was put on an invoice
+    paid_on          TEXT,                     -- YYYY-MM-DD
+    invoice_id       INTEGER                   -- invoices.id when it was exported as an invoice
 );
 
 CREATE INDEX IF NOT EXISTS idx_entries_project_date ON entries (project_id, date);
@@ -46,6 +55,25 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- One row per exported invoice. `snapshot` is the JSON the Excel/PDF files are rendered from,
+-- so an invoice never changes after the fact. `seq` is the unique, ever-increasing counter.
+CREATE TABLE IF NOT EXISTS invoices (
+    id           INTEGER PRIMARY KEY,
+    seq          INTEGER NOT NULL UNIQUE,
+    number       TEXT NOT NULL UNIQUE,
+    company_id   INTEGER NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+    project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+    language     TEXT NOT NULL,
+    invoice_date TEXT NOT NULL,            -- date printed on the invoice
+    invoiced_on  TEXT NOT NULL,            -- date prepared (the day it was exported)
+    paid_on      TEXT,                     -- NULL = not paid yet
+    total_minutes INTEGER NOT NULL,
+    total_amount  REAL NOT NULL,
+    snapshot     TEXT NOT NULL
+);
+"""
+
+VIEWS = """
 -- Flat, invoice-ready view: query this directly from any SQLite client.
 DROP VIEW IF EXISTS invoice_view;
 CREATE VIEW invoice_view AS
@@ -61,10 +89,15 @@ SELECT e.id                                              AS entry_id,
        p.hourly_rate,
        ROUND(e.rounded_minutes / 60.0 * p.hourly_rate, 2) AS amount,
        e.comment,
-       e.invoiced
+       e.invoiced,
+       e.invoiced_on,
+       i.number                                          AS invoice_number,
+       e.paid,
+       e.paid_on
 FROM entries e
 JOIN projects p  ON p.id = e.project_id
 JOIN companies c ON c.id = p.company_id
+LEFT JOIN invoices i ON i.id = e.invoice_id
 WHERE e.end_time IS NOT NULL;
 """
 
@@ -91,7 +124,31 @@ def db_conn():
         conn.close()
 
 
+# Columns added after 0.5.0: (table, column, definition). Applied to databases created by older versions.
+MIGRATIONS = [
+    ("companies", "invoice_person", "TEXT NOT NULL DEFAULT ''"),
+    ("companies", "invoice_address", "TEXT NOT NULL DEFAULT ''"),
+    ("companies", "language", "TEXT NOT NULL DEFAULT ''"),
+    ("projects", "invoice_person", "TEXT NOT NULL DEFAULT ''"),
+    ("projects", "invoice_address", "TEXT NOT NULL DEFAULT ''"),
+    ("entries", "paid", "INTEGER NOT NULL DEFAULT 0"),
+    ("entries", "invoiced_on", "TEXT"),
+    ("entries", "paid_on", "TEXT"),
+    ("entries", "invoice_id", "INTEGER"),
+]
+
+
+def migrate(conn):
+    for table, col, ddl in MIGRATIONS:
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if col not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # Entries marked invoiced by hand before 0.6.0 have no date: leave invoiced_on empty (shown as blank).
+
+
 def init_db():
     with db_conn() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        migrate(conn)
+        conn.executescript(VIEWS)  # after the migration: the view uses the new columns

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+- **Bug fix:** the Company and Project filters in the Tracker tab were empty (the option lists were handed to `replaceChildren` as an array, which turned them into text). They list the companies and projects again.
+- **Reset filters** button (orange) next to the filters; it only appears while a filter is on.
+- The active tab is now blue.
+- **Paid** checkbox in the Tracker table. New entry columns `paid`, `invoiced_on`, `paid_on`, `invoice_id`; the tracker shows the checkboxes (hover for the date). Old databases are migrated automatically on start.
+- **Invoices tab** lists every exported invoice: number, client, invoice date, date prepared (invoiced on), hours, amount, paid checkbox with an editable paid date, Excel / PDF downloads, delete. Paying an invoice marks its entries paid and the other way round (an invoice is paid when all its entries are). Deleting an invoice releases its entries; its number is never reused.
+- **Export as invoice** (Tracker tab): appears when a project is selected in the filters. It takes the visible, finished entries that are not invoiced yet, makes one line per date (comments joined with "; ", rounded time, project rate), numbers the invoice and writes `data/invoices/<number>_<company>.xlsx` and/or `.pdf` (revealed in Finder / Explorer). The entries are marked invoiced.
+- **Invoice numbering** lives in the database (`invoices.seq` unique, `invoice_last_seq` setting). The first export asks for the format: prefix, minimum digits and the first number. Later changes can only go higher than the last invoice.
+- **Invoice builder**: your details (name, tagline, address, website, email, phone, currency) and four texts per language (comments, payment instructions, contact line, closing line) are set once in Invoices > Invoice settings. The client's contact person, address and invoice language are set on the company (Companies & Projects > edit); a project can override contact and address. English and French labels, Excel (with formulas for line amounts and totals) and PDF output. Nothing from the sample invoice is hardcoded. Each invoice keeps a snapshot, so files can always be regenerated identically.
+- **GitHub updates**: `updater.py` finds the repository (`TT_GITHUB_REPO`, the git `origin` remote, or Settings > GitHub repository), compares `VERSION.md` with the default branch, and on start downloads the update (`git pull` for a clone, otherwise the branch zip, with a backup in `runtime/backups/`; `data/` is never touched) and restarts the launcher. Settings shows the status with **Check now** / **Update and restart**, and the header shows a badge when an update exists. `--no-update`, `TT_AUTO_UPDATE=0`, `TT_OFFLINE=1`, `TT_GITHUB_TOKEN` (private repository).
+- **Windows**: new `start.bat` with the same stages, messages and options as `start.sh` (`--check`, `--no-browser`, `--reset-venv`, `--no-update`, `KEY=VALUE`). `.gitattributes` keeps `start.sh` on LF and `start.bat` on CRLF.
+- New dependencies: `openpyxl`, `reportlab` (added to `requirements.txt`; the launchers install them).
+- CSV export gains the `Invoice` and `Paid` columns; `invoice_view` gains `invoiced_on`, `invoice_number`, `paid`, `paid_on`.
+
 ## 0.5.0
 - New **Settings** popup (gear icon, top bar, right). It now holds **Rounding** and **Stop on sleep** (both moved out of the top bar) and a new **Time format** preference: 24-hour (default) or AM/PM.
 - Time format applies to the Start/End columns and to the time fields of the Add/Edit entry dialog. Those fields are now text fields (`HH:MM`, or `h:mm AM/PM` in AM/PM mode) instead of the browser's native time input, which always followed the OS locale and showed AM/PM. Stored times are unchanged (24h). The setting is stored as `time_format` (`24h`/`12h`); `GET/PUT /api/settings` carry it.

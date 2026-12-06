@@ -1,6 +1,7 @@
 """Time Tracker: FastAPI backend (single process, raw sqlite3)."""
 import csv
 import io
+import json
 import os
 import re
 import subprocess
@@ -9,6 +10,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, date as date_cls, time as time_cls, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Optional
 
@@ -19,9 +21,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import db
+import invoice as invoice_mod
+import updater
 
 STATIC = Path(__file__).resolve().parents[1] / "frontend" / "static"
 EXPORT_DIR = db.ROOT / "data" / "exports"
+INVOICE_DIR = db.ROOT / "data" / "invoices"
 STEP = 15  # billing increment, minutes
 RESUME_WINDOW = 15 * 60  # the last entry can be resumed for this long after it ended (seconds)
 try:
@@ -39,6 +44,7 @@ last_auto_stop = None  # {"entry_id", "end_time", "message"} of the most recent 
 @asynccontextmanager
 async def lifespan(_app):
     threading.Thread(target=watch_loop, name="auto-stop", daemon=True).start()
+    threading.Thread(target=update_loop, name="update-check", daemon=True).start()
     yield
 
 
@@ -100,6 +106,22 @@ def set_setting(conn, key, value):
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
 
+def today_iso():
+    return now().date().isoformat()
+
+
+def sync_invoice_paid(conn, invoice_id):
+    """An invoice is paid when every entry on it is paid; keep invoices.paid_on in step with the entries."""
+    flags = [r["paid"] for r in conn.execute("SELECT paid FROM entries WHERE invoice_id=?", (invoice_id,))]
+    inv = conn.execute("SELECT paid_on FROM invoices WHERE id=?", (invoice_id,)).fetchone()
+    if not inv:
+        return
+    if flags and all(flags) and not inv["paid_on"]:
+        conn.execute("UPDATE invoices SET paid_on=? WHERE id=?", (today_iso(), invoice_id))
+    elif not all(flags) and inv["paid_on"]:
+        conn.execute("UPDATE invoices SET paid_on=NULL WHERE id=?", (invoice_id,))
+
+
 def stop_on_sleep_enabled():
     with db.db_conn() as c:
         return get_setting(c, "stop_on_sleep", "0") == "1"
@@ -107,11 +129,13 @@ def stop_on_sleep_enabled():
 
 ENTRY_SQL = """
 SELECT e.id, e.project_id, e.date, e.start_time, e.end_time, e.duration_seconds,
-       e.rounded_minutes, e.comment, e.invoiced,
+       e.rounded_minutes, e.comment, e.invoiced, e.paid, e.invoiced_on, e.paid_on, e.invoice_id,
+       i.number AS invoice_number,
        p.name AS project_name, p.hourly_rate, c.id AS company_id, c.name AS company_name
 FROM entries e
 JOIN projects p  ON p.id = e.project_id
 JOIN companies c ON c.id = p.company_id
+LEFT JOIN invoices i ON i.id = e.invoice_id
 """
 
 
@@ -225,6 +249,9 @@ class CompanyIn(BaseModel):
 class CompanyPatch(BaseModel):
     name: Optional[str] = None
     archived: Optional[bool] = None
+    invoice_person: Optional[str] = None
+    invoice_address: Optional[str] = None
+    language: Optional[str] = None  # '' = use the default invoice language, or 'en' / 'fr'
 
 class ProjectIn(BaseModel):
     company_id: int
@@ -235,6 +262,8 @@ class ProjectPatch(BaseModel):
     name: Optional[str] = None
     hourly_rate: Optional[float] = None
     archived: Optional[bool] = None
+    invoice_person: Optional[str] = None
+    invoice_address: Optional[str] = None
 
 class StartIn(BaseModel):
     project_id: int
@@ -257,11 +286,44 @@ class EntryPatch(BaseModel):
     end_time: Optional[str] = None
     comment: Optional[str] = None
     invoiced: Optional[bool] = None
+    paid: Optional[bool] = None
 
 class SettingsIn(BaseModel):
     rounding: Optional[str] = None
     stop_on_sleep: Optional[bool] = None
     time_format: Optional[str] = None
+    github_repo: Optional[str] = None  # "owner/repo" or a GitHub URL; '' clears it
+
+
+class ProfileIn(BaseModel):
+    from_name: str = ""
+    from_tagline: str = ""
+    from_address: str = ""
+    from_website: str = ""
+    from_email: str = ""
+    from_phone: str = ""
+    currency: str = ""
+    default_language: str = "en"
+    texts: dict = {}
+
+
+class NumberingIn(BaseModel):
+    prefix: str = ""
+    pad: int = 0
+    next: int
+
+
+class InvoiceIn(BaseModel):
+    project_id: int
+    entry_ids: list[int]
+    invoice_date: Optional[str] = None
+    language: Optional[str] = None
+    formats: list[str] = ["xlsx", "pdf"]
+
+
+class InvoicePatch(BaseModel):
+    paid: Optional[bool] = None
+    paid_on: Optional[str] = None
 
 
 def clean_name(s):
@@ -306,6 +368,13 @@ def patch_company(cid: int, body: CompanyPatch):
                 c.execute("UPDATE companies SET name=? WHERE id=?", (clean_name(data["name"]), cid))
             if "archived" in data:
                 c.execute("UPDATE companies SET archived=? WHERE id=?", (int(bool(data["archived"])), cid))
+            for col in ("invoice_person", "invoice_address"):
+                if col in data:
+                    c.execute(f"UPDATE companies SET {col}=? WHERE id=?", ((data[col] or "").strip(), cid))
+            if "language" in data:
+                if data["language"] not in ("", None, *invoice_mod.LANGUAGES):
+                    raise HTTPException(422, "language must be empty, 'en' or 'fr'")
+                c.execute("UPDATE companies SET language=? WHERE id=?", (data["language"] or "", cid))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "A company with this name already exists")
     return {"ok": True}
@@ -345,6 +414,9 @@ def patch_project(pid: int, body: ProjectPatch):
                 c.execute("UPDATE projects SET hourly_rate=? WHERE id=?", (data["hourly_rate"], pid))
             if "archived" in data:
                 c.execute("UPDATE projects SET archived=? WHERE id=?", (int(bool(data["archived"])), pid))
+            for col in ("invoice_person", "invoice_address"):
+                if col in data:
+                    c.execute(f"UPDATE projects SET {col}=? WHERE id=?", ((data[col] or "").strip(), pid))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "This company already has a project with this name")
     return {"ok": True}
@@ -489,15 +561,31 @@ def patch_entry(entry_id: int, body: EntryPatch):
         if "comment" in data:
             e["comment"] = (data["comment"] or "").strip()
         if "invoiced" in data:
-            e["invoiced"] = int(bool(data["invoiced"]))
+            want = int(bool(data["invoiced"]))
+            if e["invoice_id"] and not want:
+                raise HTTPException(409, "This entry is on an exported invoice. Delete that invoice (Invoices tab) to release it.")
+            if want and not e["invoiced"]:
+                e["invoiced_on"] = today_iso()
+            if not want:
+                e["invoiced_on"] = None
+            e["invoiced"] = want
+        if "paid" in data:
+            want = int(bool(data["paid"]))
+            if want and not e["paid"]:
+                e["paid_on"] = today_iso()
+            if not want:
+                e["paid_on"] = None
+            e["paid"] = want
         if time_changed and e["end_time"]:
             e["duration_seconds"] = span_seconds(e["date"], e["start_time"], e["end_time"])
             e["rounded_minutes"] = round_minutes(e["duration_seconds"], get_setting(c, "rounding", "up"))
         c.execute(
             "UPDATE entries SET project_id=?, date=?, start_time=?, end_time=?, duration_seconds=?,"
-            " rounded_minutes=?, comment=?, invoiced=? WHERE id=?",
+            " rounded_minutes=?, comment=?, invoiced=?, invoiced_on=?, paid=?, paid_on=? WHERE id=?",
             (e["project_id"], e["date"], e["start_time"], e["end_time"], e["duration_seconds"],
-             e["rounded_minutes"], e["comment"], e["invoiced"], entry_id))
+             e["rounded_minutes"], e["comment"], e["invoiced"], e["invoiced_on"], e["paid"], e["paid_on"], entry_id))
+        if e["invoice_id"] and "paid" in data:
+            sync_invoice_paid(c, e["invoice_id"])
         return get_entry(c, entry_id)
 
 
@@ -508,6 +596,17 @@ def delete_entry(entry_id: int):
     return {"ok": True}
 
 
+def reveal(path):
+    """Show a file in Finder / Explorer (no-op elsewhere)."""
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        elif sys.platform == "win32":
+            subprocess.Popen(["explorer", f"/select,{path}"])
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------- settings / export
 @app.get("/api/settings")
 def get_settings():
@@ -515,6 +614,7 @@ def get_settings():
         return {"rounding": get_setting(c, "rounding", "up"),
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
                 "time_format": get_setting(c, "time_format", "24h"),
+                "github_repo": get_setting(c, "github_repo", ""),
                 "version": VERSION}
 
 
@@ -524,7 +624,14 @@ def put_settings(body: SettingsIn):
         raise HTTPException(422, "rounding must be 'up' or 'nearest'")
     if body.time_format is not None and body.time_format not in ("24h", "12h"):
         raise HTTPException(422, "time_format must be '24h' or '12h'")
+    repo = None
+    if body.github_repo is not None:
+        repo = updater.parse_repo(body.github_repo) if body.github_repo.strip() else ""
+        if repo is None:
+            raise HTTPException(422, "GitHub repository must look like owner/repo or https://github.com/owner/repo")
     with db.db_conn() as c:
+        if repo is not None:
+            set_setting(c, "github_repo", repo)
         if body.time_format is not None:
             set_setting(c, "time_format", body.time_format)
         if body.stop_on_sleep is not None:
@@ -538,7 +645,8 @@ def put_settings(body: SettingsIn):
                           (round_minutes(r["duration_seconds"], body.rounding), r["id"]))
         return {"rounding": get_setting(c, "rounding", "up"),
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
-                "time_format": get_setting(c, "time_format", "24h")}
+                "time_format": get_setting(c, "time_format", "24h"),
+                "github_repo": get_setting(c, "github_repo", "")}
 
 
 @app.post("/api/export")
@@ -555,7 +663,8 @@ def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = Non
     with open(path, "w", newline="", encoding="utf-8-sig") as f:  # BOM: accents open correctly in Excel
         w = csv.writer(f)
         w.writerow(["Company", "Project", "Date", "Start", "End", "Actual minutes",
-                    "Rounded minutes", "Rounded hours", "Hourly rate", "Amount", "Comment", "Invoiced"])
+                    "Rounded minutes", "Rounded hours", "Hourly rate", "Amount", "Comment", "Invoiced",
+                    "Invoice", "Paid"])
         for r in rows:
             rate = r["hourly_rate"]
             w.writerow([r["company_name"], r["project_name"], r["date"], r["start_time"][:5], r["end_time"][:5],
@@ -563,10 +672,330 @@ def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = Non
                         round(r["rounded_minutes"] / 60, 2),
                         "" if rate is None else rate,
                         "" if rate is None else round(r["rounded_minutes"] / 60 * rate, 2),
-                        r["comment"], "yes" if r["invoiced"] else "no"])
-    if sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", str(path)])
+                        r["comment"], "yes" if r["invoiced"] else "no",
+                        r["invoice_number"] or "", "yes" if r["paid"] else "no"])
+    reveal(path)
     return {"path": str(path), "rows": len(rows)}
+
+
+# ---------------------------------------------------------------- invoices
+TEXT_KEYS = ("comments", "payment", "contact", "thanks")
+PROFILE_KEYS = ("from_name", "from_tagline", "from_address", "from_website", "from_email", "from_phone", "currency")
+
+
+def load_profile(conn):
+    """Issuer details + per-language texts, with every key present."""
+    p = {k: "" for k in PROFILE_KEYS}
+    p["default_language"] = "en"
+    p["texts"] = {lg: {k: "" for k in TEXT_KEYS} for lg in invoice_mod.LANGUAGES}
+    try:
+        stored = json.loads(get_setting(conn, "invoice_profile", "{}"))
+    except ValueError:
+        stored = {}
+    for k in (*PROFILE_KEYS, "default_language"):
+        if isinstance(stored.get(k), str):
+            p[k] = stored[k]
+    for lg in invoice_mod.LANGUAGES:
+        for k in TEXT_KEYS:
+            v = (stored.get("texts") or {}).get(lg, {}).get(k)
+            if isinstance(v, str):
+                p["texts"][lg][k] = v
+    return p
+
+
+def format_number(prefix, pad, seq):
+    return f"{prefix}{str(seq).zfill(pad) if pad else seq}"
+
+
+def numbering(conn):
+    last = get_setting(conn, "invoice_last_seq", None)
+    prefix, pad = get_setting(conn, "invoice_prefix", ""), int(get_setting(conn, "invoice_pad", "0"))
+    out = {"configured": last is not None, "prefix": prefix, "pad": pad, "next": None, "next_number": None}
+    if last is not None:
+        out["next"] = int(last) + 1
+        out["next_number"] = format_number(prefix, pad, out["next"])
+    return out
+
+
+def money2(x):
+    return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def invoice_file_path(snap, fmt):
+    return INVOICE_DIR / f"{invoice_mod.safe_name(snap['number'])}_{invoice_mod.safe_name(snap['to']['company'])}.{fmt}"
+
+
+def render_invoice(snap, fmt):
+    INVOICE_DIR.mkdir(parents=True, exist_ok=True)
+    path = invoice_file_path(snap, fmt)
+    (invoice_mod.build_xlsx if fmt == "xlsx" else invoice_mod.build_pdf)(snap, path)
+    return path
+
+
+def invoice_dict(r):
+    d = dict(r)
+    d.pop("snapshot", None)
+    return d
+
+
+INVOICE_SQL = """
+SELECT i.id, i.seq, i.number, i.company_id, i.project_id, i.language, i.invoice_date, i.invoiced_on, i.paid_on,
+       i.total_minutes, i.total_amount, c.name AS company_name, p.name AS project_name,
+       (SELECT COUNT(*) FROM entries e WHERE e.invoice_id = i.id) AS entry_count
+FROM invoices i
+JOIN companies c ON c.id = i.company_id
+JOIN projects p  ON p.id = i.project_id
+"""
+
+
+@app.get("/api/invoices/profile")
+def get_profile():
+    with db.db_conn() as c:
+        return load_profile(c)
+
+
+@app.put("/api/invoices/profile")
+def put_profile(body: ProfileIn):
+    if body.default_language not in invoice_mod.LANGUAGES:
+        raise HTTPException(422, "default_language must be 'en' or 'fr'")
+    data = {k: (getattr(body, k) or "").strip() for k in PROFILE_KEYS}
+    data["default_language"] = body.default_language
+    data["texts"] = {lg: {k: str((body.texts.get(lg) or {}).get(k, "")).strip() for k in TEXT_KEYS}
+                     for lg in invoice_mod.LANGUAGES}
+    with db.db_conn() as c:
+        set_setting(c, "invoice_profile", json.dumps(data, ensure_ascii=False))
+        return load_profile(c)
+
+
+@app.get("/api/invoices/numbering")
+def get_numbering():
+    with db.db_conn() as c:
+        return numbering(c)
+
+
+@app.put("/api/invoices/numbering")
+def put_numbering(body: NumberingIn):
+    prefix = body.prefix.strip()
+    if len(prefix) > 12 or not 0 <= body.pad <= 10 or body.next < 1:
+        raise HTTPException(422, "Prefix: up to 12 characters. Digits: 0 to 10. Next number: 1 or more.")
+    with db.db_conn() as c:
+        top = c.execute("SELECT MAX(seq) AS m FROM invoices").fetchone()["m"] or 0
+        if body.next <= top:
+            raise HTTPException(409, f"The next number must be higher than the last invoice ({top}): numbers are never reused.")
+        set_setting(c, "invoice_prefix", prefix)
+        set_setting(c, "invoice_pad", str(body.pad))
+        set_setting(c, "invoice_last_seq", str(body.next - 1))
+        return numbering(c)
+
+
+@app.get("/api/invoices")
+def list_invoices():
+    with db.db_conn() as c:
+        rows = c.execute(INVOICE_SQL + " ORDER BY i.seq DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            snap = json.loads(c.execute("SELECT snapshot FROM invoices WHERE id=?", (r["id"],)).fetchone()["snapshot"])
+            d["currency"] = snap.get("currency", "")
+            out.append(d)
+        return out
+
+
+@app.post("/api/invoices")
+def create_invoice(body: InvoiceIn):
+    """Turn the given finished, not-yet-invoiced entries of one project into an invoice (one line per date)."""
+    formats = [f for f in dict.fromkeys(body.formats) if f in ("xlsx", "pdf")]
+    if not formats:
+        raise HTTPException(422, "Choose at least one file format (Excel or PDF)")
+    if not body.entry_ids:
+        raise HTTPException(422, "No entries to invoice")
+    inv_date = parse_date(body.invoice_date) if body.invoice_date else today_iso()
+    written = []
+    try:
+        with db.db_conn() as c:
+            c.execute("BEGIN IMMEDIATE")  # numbering is allocated inside this transaction: no duplicates possible
+            proj = c.execute("SELECT * FROM projects WHERE id=?", (body.project_id,)).fetchone()
+            if not proj:
+                raise HTTPException(404, "Project not found")
+            comp = c.execute("SELECT * FROM companies WHERE id=?", (proj["company_id"],)).fetchone()
+            rate = proj["hourly_rate"]
+            if rate is None:
+                raise HTTPException(422, f'Project "{proj["name"]}" has no hourly rate. Set it in Companies & Projects first.')
+            profile = load_profile(c)
+            if not profile["from_name"]:
+                raise HTTPException(422, "Fill in your invoice details first (Invoices tab, Invoice settings).")
+            num_cfg = numbering(c)
+            if not num_cfg["configured"]:
+                raise HTTPException(409, "Invoice numbering is not configured yet (Invoices tab, Numbering).")
+
+            ids = list(dict.fromkeys(body.entry_ids))
+            rows = c.execute(ENTRY_SQL + f" WHERE e.id IN ({','.join('?' * len(ids))})"
+                             " ORDER BY e.date, e.start_time", ids).fetchall()
+            if len(rows) != len(ids):
+                raise HTTPException(404, "Some entries no longer exist. Reload the page.")
+            for r in rows:
+                if r["project_id"] != body.project_id:
+                    raise HTTPException(422, "All entries must belong to the same project")
+                if r["end_time"] is None:
+                    raise HTTPException(409, "A running entry cannot be invoiced. Stop the timer first.")
+                if r["invoiced"]:
+                    raise HTTPException(409, f"Entry of {r['date']} is already invoiced. Reload the page.")
+
+            by_date = {}
+            for r in rows:
+                by_date.setdefault(r["date"], []).append(r)
+            lines = []
+            for d, group in sorted(by_date.items()):
+                minutes = sum(r["rounded_minutes"] or 0 for r in group)
+                comments = list(dict.fromkeys(" ".join(r["comment"].split()) for r in group if r["comment"].strip()))
+                hours = round(minutes / 60, 2)
+                lines.append({"date": d, "description": "; ".join(comments) or proj["name"], "hours": hours,
+                              "rate": rate, "total": money2(Decimal(str(hours)) * Decimal(str(rate)))})
+            total_minutes = sum(r["rounded_minutes"] or 0 for r in rows)
+            total_amount = money2(sum(Decimal(str(x["total"])) for x in lines))
+
+            lang = body.language or comp["language"] or profile["default_language"]
+            if lang not in invoice_mod.LANGUAGES:
+                raise HTTPException(422, "language must be 'en' or 'fr'")
+            seq = num_cfg["next"]
+            while c.execute("SELECT 1 FROM invoices WHERE seq=? OR number=?",
+                            (seq, format_number(num_cfg["prefix"], num_cfg["pad"], seq))).fetchone():
+                seq += 1
+            number = format_number(num_cfg["prefix"], num_cfg["pad"], seq)
+            snap = {
+                "number": number, "language": lang, "invoice_date": inv_date, "currency": profile["currency"],
+                "from": {"name": profile["from_name"], "tagline": profile["from_tagline"],
+                         "address": profile["from_address"], "website": profile["from_website"],
+                         "email": profile["from_email"], "phone": profile["from_phone"]},
+                "to": {"person": proj["invoice_person"] or comp["invoice_person"], "company": comp["name"],
+                       "address": proj["invoice_address"] or comp["invoice_address"]},
+                "texts": profile["texts"][lang], "lines": lines,
+                "total_hours": round(total_minutes / 60, 2), "total_amount": total_amount,
+            }
+            cur = c.execute(
+                "INSERT INTO invoices(seq,number,company_id,project_id,language,invoice_date,invoiced_on,"
+                "total_minutes,total_amount,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (seq, number, comp["id"], proj["id"], lang, inv_date, today_iso(), total_minutes, total_amount,
+                 json.dumps(snap, ensure_ascii=False)))
+            iid = cur.lastrowid
+            c.executemany("UPDATE entries SET invoiced=1, invoiced_on=?, invoice_id=? WHERE id=?",
+                          [(today_iso(), iid, r["id"]) for r in rows])
+            set_setting(c, "invoice_last_seq", str(seq))
+            for fmt in formats:  # still inside the transaction: if a file cannot be written, nothing is saved
+                written.append(render_invoice(snap, fmt))
+            result = invoice_dict(c.execute(INVOICE_SQL + " WHERE i.id=?", (iid,)).fetchone())
+    except HTTPException:
+        raise
+    except Exception as e:
+        for p in written:
+            p.unlink(missing_ok=True)
+        raise HTTPException(500, f"Could not create the invoice: {e}")
+    result["files"] = [str(p) for p in written]
+    reveal(written[0])
+    return result
+
+
+@app.get("/api/invoices/{iid}/file/{fmt}")
+def invoice_file(iid: int, fmt: str):
+    """Download the invoice. Files are rebuilt from the saved snapshot when missing, so they never go stale."""
+    if fmt not in ("xlsx", "pdf"):
+        raise HTTPException(404, "Unknown format")
+    with db.db_conn() as c:
+        r = c.execute("SELECT snapshot FROM invoices WHERE id=?", (iid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Invoice not found")
+    snap = json.loads(r["snapshot"])
+    path = invoice_file_path(snap, fmt)
+    if not path.is_file():
+        path = render_invoice(snap, fmt)
+    media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if fmt == "xlsx"
+             else "application/pdf")
+    return FileResponse(path, media_type=media, filename=path.name)
+
+
+@app.patch("/api/invoices/{iid}")
+def patch_invoice(iid: int, body: InvoicePatch):
+    data = body.model_dump(exclude_unset=True)
+    with db.db_conn() as c:
+        inv = c.execute("SELECT * FROM invoices WHERE id=?", (iid,)).fetchone()
+        if not inv:
+            raise HTTPException(404, "Invoice not found")
+        if "paid" in data and data["paid"] is False:
+            paid_on = None
+        elif data.get("paid_on"):
+            paid_on = parse_date(data["paid_on"])
+        elif data.get("paid"):
+            paid_on = inv["paid_on"] or today_iso()
+        else:
+            return invoice_dict(c.execute(INVOICE_SQL + " WHERE i.id=?", (iid,)).fetchone())
+        c.execute("UPDATE invoices SET paid_on=? WHERE id=?", (paid_on, iid))
+        c.execute("UPDATE entries SET paid=?, paid_on=? WHERE invoice_id=?", (int(paid_on is not None), paid_on, iid))
+        return invoice_dict(c.execute(INVOICE_SQL + " WHERE i.id=?", (iid,)).fetchone())
+
+
+@app.delete("/api/invoices/{iid}")
+def delete_invoice(iid: int):
+    """Delete the invoice and release its entries (back to not invoiced, not paid). The number is not reused."""
+    with db.db_conn() as c:
+        inv = c.execute("SELECT snapshot FROM invoices WHERE id=?", (iid,)).fetchone()
+        if not inv:
+            raise HTTPException(404, "Invoice not found")
+        snap = json.loads(inv["snapshot"])
+        c.execute("UPDATE entries SET invoiced=0, invoiced_on=NULL, paid=0, paid_on=NULL, invoice_id=NULL WHERE invoice_id=?", (iid,))
+        c.execute("DELETE FROM invoices WHERE id=?", (iid,))
+    for fmt in ("xlsx", "pdf"):
+        invoice_file_path(snap, fmt).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- updates (GitHub)
+update_state = {"info": None, "checked_at": None}
+UPDATE_EVERY = 6 * 3600
+
+
+def run_update_check():
+    info = updater.check()
+    update_state["info"], update_state["checked_at"] = info, now().isoformat()
+    return info
+
+
+def update_loop():
+    time.sleep(8)
+    while True:
+        try:
+            info = run_update_check()
+            if info["update_available"]:
+                print(f"[TIME-TRACKER] Update available: v{info['remote']} (installed v{info['local']})", flush=True)
+        except Exception as e:
+            print(f"[TIME-TRACKER] update check failed: {e}", flush=True)
+        time.sleep(UPDATE_EVERY)
+
+
+def restart_app():
+    """Start the new code. macOS/Linux: same process id (the launcher keeps working). Windows: exit code 75,
+    which start.bat answers by running the whole startup again."""
+    print("[TIME-TRACKER] Restarting after update...", flush=True)
+    if sys.platform == "win32":
+        os._exit(75)
+    os.execv(sys.executable, [sys.executable] + sys.orig_argv[1:])
+
+
+@app.get("/api/update")
+def get_update(refresh: bool = False):
+    info = update_state["info"]
+    if refresh or info is None:
+        info = run_update_check()
+    return {**info, "checked_at": update_state["checked_at"]}
+
+
+@app.post("/api/update/apply")
+def apply_update():
+    info = updater.update(install_deps=True)
+    if info["updated"]:
+        threading.Timer(1.0, restart_app).start()
+    elif info["error"]:
+        raise HTTPException(502, info["error"])
+    return info
 
 
 # ---------------------------------------------------------------- frontend
