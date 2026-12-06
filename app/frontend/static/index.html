@@ -36,6 +36,7 @@
 
     <div class="card">
       <div class="filters">
+        <input type="search" id="fSearch" placeholder="Search entries..." autocomplete="off">
         <select id="fCompany"></select>
         <select id="fProject"></select>
         <label>From <input type="date" id="fFrom"></label>
@@ -46,6 +47,9 @@
           <option value="yes">Invoiced</option>
         </select>
         <button class="btn reset" id="resetFilters" hidden>&#10005; Reset filters</button>
+      </div>
+      <div class="filters actions-row">
+        <label class="check"><input type="checkbox" id="groupByDate"> Group by date</label>
         <span class="spacer"></span>
         <button class="btn" id="invoiceBtn" hidden>Export as invoice</button>
         <button class="btn" id="addEntryBtn">+ Add entry</button>

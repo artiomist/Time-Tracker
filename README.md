@@ -35,6 +35,7 @@ On every start the launcher looks at `VERSION.md` on the repository's default br
 - **Resume** (play icon on the last row): for 15 minutes after the last entry ended, it reopens that entry and the timer keeps running on the same row. The gap between the stop and the resume counts as time worked. Not offered for invoiced entries.
 - Forgot to start? **+ Add entry** (or the pencil icon on any row) to set date, start, end, comment.
 - **Settings** (gear icon, top right): rounding *up* to the next 15 min (default) or *nearest* 15 min (changing it re-rounds entries not yet marked invoiced), **Stop on sleep**, and the time format (24-hour by default, or AM/PM).
+- **Search box** (Tracker, filter row): type to narrow the list by date, company, project, comment or time; totals and *Export as invoice* follow what is visible. **Group by date** (checkbox, remembered) groups each day's entries per project with a summary row; off shows the plain list.
 - When a day has two or more entries for the same project, a greyed summary row above them shows the summed actual and rounded time and the comments joined. It is only a display grouping: totals, CSV and the database are unchanged.
 - **Reset filters** (orange) clears every filter and only shows while one is on.
 - Tick **Inv.** by hand for an entry you invoiced elsewhere; entries exported by the app are locked to their invoice. **Paid** records that the client paid.
@@ -55,6 +56,29 @@ SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY
 --          actual_minutes, rounded_minutes, rounded_hours, hourly_rate, amount, comment,
 --          invoiced, invoiced_on, invoice_number, paid, paid_on
 ```
+
+## Things to know
+
+* Excel totals: they are formulas, so a previewer that doesn't calculate (such as Quick Look) may show them blank. Excel and LibreOffice are fine, and the PDF always shows them.
+* Updates need `VERSION.md`: the repository must have `VERSION.md` in its root and you bump it for each release. Updating a git clone uses `git pull`; a repo with local changes will warn and skip.
+* Windows log: `start.bat` logs the startup steps to `runtime\logs\start.log`, but not the app's own output the way `start.sh` does.
+
+## One-line install from GitHub (no zip)
+
+Replace `OWNER/REPO` with your repository:
+
+```
+# macOS / Linux with git (recommended, updates then use git pull)
+git clone https://github.com/OWNER/REPO.git && cd REPO && ./start.sh
+
+# macOS / Linux without git
+curl -L https://github.com/OWNER/REPO/archive/HEAD.tar.gz | tar xz && cd REPO-* && ./start.sh
+
+# Windows PowerShell
+git clone https://github.com/OWNER/REPO.git; cd REPO; .\start.bat
+```
+
+`start.sh` creates the venv and installs dependencies itself. For a private repository use `gh repo clone OWNER/REPO` and set `TT_GITHUB_TOKEN`. When you first push, run `git update-index --chmod=+x start.sh` so the script stays executable.
 
 ## Launcher
 Command `./start.sh`, port 8432 (the launcher passes `AK_PORT` and `AK_LAUNCHER=1`), icon `app/frontend/static/icons/favicon.svg`.

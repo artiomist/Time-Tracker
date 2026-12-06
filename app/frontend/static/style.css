@@ -107,8 +107,8 @@ dialog { max-height: 92vh; overflow: auto; }
 .upd-status { margin: 4px 0 10px; }
 td.files a { margin-right: 6px; }
 
-.panel { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 14px 4px; margin-bottom: 12px; }
-.panel .dlg-heading, .panel-title { margin: 0 0 10px; font-size: 13px; color: var(--muted); border: 0; padding: 0; }
+.panel { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 14px 4px; margin-bottom: 16px; }
+.panel-title { margin: 0 0 6px 2px; font-size: 13px; color: var(--muted); border: 0; padding: 0; }
 .panel input, .panel select, .panel textarea { background: var(--card); }
 .panel-actions { display: flex; gap: 8px; margin-bottom: 10px; }
 .divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
@@ -117,3 +117,9 @@ td.files a { margin-right: 6px; }
        border-radius: 6px; cursor: pointer; }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+
+/* one control height everywhere: buttons, selects and single-line inputs */
+.btn:not(.big), select, input:not([type=checkbox]):not([type=radio]) { height: 34px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; }
+.btn:not(.big) { display: inline-flex; align-items: center; justify-content: center; }
+.actions-row { margin-top: 10px; }
+#fSearch { width: 200px; }

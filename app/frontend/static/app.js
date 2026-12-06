@@ -92,20 +92,23 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
     const dlg = $('#dlg');
     let settled = false;
     const finish = v => { if (settled) return; settled = true; if (dlg.open) dlg.close(); resolve(v); };
-    const inputs = {}, previews = [], tabbed = [];
+    const inputs = {}, previews = [], perTab = [];
+    let tabState = null;
+    const syncTab = () => perTab.forEach(([pf, el]) => { pf.perTab[tabState.current] = el.value; });
     const rows = fields.map(f => {
       let inp;
-      if (f.type === 'tabs') {  // language tabs: show only the fields whose `tab` matches
-        let current = f.value || f.tabs[0].value;
-        const btns = f.tabs.map(t => h('button', { type: 'button', class: 'tab', onclick: () => show(t.value) }, t.label));
-        const show = v => {
-          current = v;
+      if (f.type === 'tabs') {  // language tabs: the fields marked `perTab` show the text of the active tab
+        tabState = { current: f.value || f.tabs[0].value };
+        const btns = f.tabs.map(t => h('button', { type: 'button', class: 'tab' + (t.value === tabState.current ? ' active' : ''),
+          onclick: () => switchTab(t.value) }, t.label));
+        const switchTab = v => {
+          if (v === tabState.current) return;
+          syncTab();
+          tabState.current = v;
           f.tabs.forEach((t, i) => btns[i].classList.toggle('active', t.value === v));
-          tabbed.forEach(([tf, el]) => { el.hidden = tf.tab !== v; });
+          perTab.forEach(([pf, el]) => { el.value = pf.perTab[v] || ''; });
         };
-        const bar = h('div', { class: 'tabs' }, ...btns);
-        setTimeout(() => show(current));
-        return bar;
+        return h('div', { class: 'tabs' }, ...btns);
       }
       if (f.type === 'heading') return h('h4', { class: 'dlg-heading' }, f.label);
       if (f.type === 'preview') { const el = h('div', { class: 'preview' }); previews.push([f, el]); return el; }
@@ -132,15 +135,18 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
         inp = h('input', { type: f.type || 'text', value: f.value ?? '', step: f.step, required: f.required });
       }
       inputs[f.name] = inp;
-      const row = h('label', { class: 'field' }, h('span', {}, f.label), inp);
-      if (f.tab) tabbed.push([f, row]);
-      return row;
+      if (f.perTab) { f.perTab = { ...f.perTab }; inp.value = f.perTab[tabState.current] || ''; perTab.push([f, inp]); }
+      return h('label', { class: 'field' }, h('span', {}, f.label), inp);
     });
     // With `panels`, each heading starts a darker rounded panel holding the fields that follow it.
     const body = [];
     let panel = null;
     fields.forEach((f, i) => {
-      if (panels && f.type === 'heading') { panel = h('div', { class: 'panel' }); body.push(panel); }
+      if (panels && f.type === 'heading') {  // title sits above its panel
+        rows[i].className = 'panel-title'; body.push(rows[i]);
+        panel = h('div', { class: 'panel' }); body.push(panel);
+        return;
+      }
       (panel || { append: x => body.push(x) }).append(rows[i]);
     });
     const form = h('form', {
@@ -151,6 +157,7 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
           if (f.type === 'heading' || f.type === 'preview' || f.type === 'tabs') continue;
           const i = inputs[f.name];
           if (f.type === 'checkbox') { out[f.name] = i.checked; continue; }
+          if (f.perTab) { syncTab(); for (const lg of Object.keys(f.perTab)) out[`${lg}_${f.name}`] = f.perTab[lg]; continue; }
           if (f.type !== 'time') { out[f.name] = i.value; continue; }
           const t = parseTimeInput(i.value);
           if (!t) { i.setCustomValidity('Invalid time'); i.reportValidity(); return; }
@@ -181,7 +188,8 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
 let tree = [];            // companies with projects (including archived)
 let running = null;       // running entry or null
 let autoStopped = null;   // {message} when the server stopped the timer by itself (sleep / idle)
-let entries = [];
+let entries = [];          // what the table shows (rawEntries narrowed by the quick search)
+let rawEntries = [];
 let settings = { rounding: 'up', stop_on_sleep: false, time_format: '24h', version: '' };
 let resumable = null;    // {id, until} the last entry can be resumed until `until` (performance.now() scale)
 let invoices = [];        // exported invoices (Invoices tab)
@@ -310,7 +318,7 @@ function renderFilterSelects() {
   ps.value = projs.some(p => String(p.id) === pv) ? pv : '';
 }
 
-const FILTER_IDS = ['fCompany', 'fProject', 'fFrom', 'fTo', 'fInvoiced'];
+const FILTER_IDS = ['fSearch', 'fCompany', 'fProject', 'fFrom', 'fTo', 'fInvoiced'];
 const filtersActive = () => FILTER_IDS.some(id => $('#' + id).value !== '');
 
 function selectedProject() {  // {company, project} when the project filter picks one project
@@ -340,7 +348,15 @@ async function resetFilters() {
 }
 
 async function loadEntries() {
-  entries = await api('/entries?' + filterParams());
+  rawEntries = await api('/entries?' + filterParams());
+  applySearch();
+}
+function applySearch() {  // quick text search over what is already loaded; totals and invoice export follow what is visible
+  const words = $('#fSearch').value.toLowerCase().split(/\s+/).filter(Boolean);
+  entries = words.length ? rawEntries.filter(e => {
+    const hay = [e.date, e.company_name, e.project_name, e.comment, e.start_time, e.end_time].join(' ').toLowerCase();
+    return words.every(w => hay.includes(w));
+  }) : rawEntries;
   renderEntries();
 }
 
@@ -356,7 +372,7 @@ function renderEntries() {
     hasRate ? h('span', {}, 'Amount: ', h('b', {}, money(amount))) : null);
 
   $('#emptyMsg').hidden = entries.length > 0;
-  $('#entriesBody').replaceChildren(...groupRows(entries));
+  $('#entriesBody').replaceChildren(...($('#groupByDate').checked ? groupRows(entries) : entries.map(entryRow)));
   renderFilterUi();
 }
 
@@ -619,11 +635,12 @@ async function numberingDialog(first) {
 async function profileDialog() {
   const p = invProfile || await api('/invoices/profile');
   const t = (lg, k) => (p.texts[lg] || {})[k] || '';
-  const textFields = lg => [
-    { tab: lg, name: `${lg}_comments`, label: lg === 'fr' ? 'Commentaires (sous "Facturer à")' : 'Comments (under "Bill to")', type: 'textarea', rows: 2, value: t(lg, 'comments') },
-    { tab: lg, name: `${lg}_payment`, label: lg === 'fr' ? 'Instructions de paiement' : 'Payment instructions', type: 'textarea', rows: 2, value: t(lg, 'payment') },
-    { tab: lg, name: `${lg}_contact`, label: lg === 'fr' ? 'Questions / contact' : 'Questions / contact line', type: 'textarea', rows: 2, value: t(lg, 'contact') },
-    { tab: lg, name: `${lg}_thanks`, label: lg === 'fr' ? 'Mot de la fin' : 'Closing line', type: 'textarea', rows: 2, value: t(lg, 'thanks') },
+  const per = k => ({ en: t('en', k), fr: t('fr', k) });
+  const textFields = [
+    { name: 'comments', label: 'Comments (under \"Bill to\")', type: 'textarea', rows: 2, perTab: per('comments') },
+    { name: 'payment', label: 'Payment instructions', type: 'textarea', rows: 2, perTab: per('payment') },
+    { name: 'contact', label: 'Questions / contact line', type: 'textarea', rows: 2, perTab: per('contact') },
+    { name: 'thanks', label: 'Closing line', type: 'textarea', rows: 2, perTab: per('thanks') },
   ];
   const r = await formDialog({ title: 'Invoice settings', wide: true, panels: true, fields: [
     { type: 'heading', label: 'From (printed top left)' },
@@ -637,10 +654,9 @@ async function profileDialog() {
     { name: 'currency', label: 'Currency shown in the amount column (optional, e.g. CAD)', value: p.currency },
     { name: 'default_language', label: 'Default invoice language', type: 'select', value: p.default_language,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
-    { type: 'heading', label: 'Texts (per invoice language)' },
+    { type: 'heading', label: 'Texts (one set per invoice language)' },
     { type: 'tabs', value: p.default_language === 'fr' ? 'fr' : 'en', tabs: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
-    ...textFields('en'),
-    ...textFields('fr'),
+    ...textFields,
   ] });
   if (!r) return false;
   const texts = {};
@@ -759,15 +775,15 @@ function settingsDialog() {
   dlg.onclose = null;
   dlg.replaceChildren(h('div', {},
     h('h3', {}, 'Settings'),
+    h('h4', { class: 'panel-title' }, 'General'),
     h('div', { class: 'panel' },
-      h('h4', { class: 'panel-title' }, 'General'),
       h('label', { class: 'field' }, h('span', {}, 'Rounding (re-rounds entries not yet invoiced)'), rounding),
       h('label', { class: 'field' }, h('span', {}, 'Time format'), fmt),
       h('label', { class: 'check' }, sleep, 'Stop on sleep'),
       h('p', { class: 'muted hint' }, 'End the running timer at the moment the computer goes to sleep. Off by default.')),
     h('hr', { class: 'divider' }),
+    h('h4', { class: 'panel-title' }, `GitHub (this is v${settings.version})`),
     h('div', { class: 'panel' },
-      h('h4', { class: 'panel-title' }, `GitHub (this is v${settings.version})`),
       h('label', { class: 'field' }, h('span', {}, 'GitHub repository (owner/repo). Not needed for a git clone or TT_GITHUB_REPO.'), repoIn),
       h('div', { class: 'muted hint upd-status' }, updStatus),
       h('div', { class: 'panel-actions' }, checkBtn, installBtn)),
@@ -795,6 +811,12 @@ $('#addEntryBtn').addEventListener('click', () => entryDialog(null));
 $('#exportBtn').addEventListener('click', exportCsv);
 $('#invoiceBtn').addEventListener('click', exportInvoice);
 $('#resetFilters').addEventListener('click', resetFilters);
+$('#fSearch').addEventListener('input', applySearch);
+try { $('#groupByDate').checked = localStorage.getItem('tt_group_by_date') === '1'; } catch { /* storage unavailable */ }
+$('#groupByDate').addEventListener('change', () => {
+  try { localStorage.setItem('tt_group_by_date', $('#groupByDate').checked ? '1' : '0'); } catch { /* ignore */ }
+  renderEntries();
+});
 $('#invStatus').addEventListener('change', renderInvoices);
 $('#invNumberingBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await numberingDialog(!invNumbering.configured); }));
 $('#invSettingsBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await profileDialog(); }));

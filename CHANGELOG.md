@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+- Settings and Invoice settings: each panel's title now sits above the panel, not inside it.
+- **Bug fix:** the English / Français tabs in Invoice settings did not switch. There is now one set of fields (comments, payment instructions, questions / contact, closing line) shown once; switching the tab swaps their contents to that language, and both languages are kept and saved together.
+- Tracker: new **Group by date** checkbox (remembered in the browser). Off shows the plain list; on groups each day's entries per project under a summary row (a single entry stays as it is). Totals are the same either way.
+- Tracker: new **search box** that narrows the list by typing (date, company, project, comment, time). Totals and *Export as invoice* use the visible entries. It counts as a filter for *Reset filters*.
+- Tracker: the filters are on their own row; the buttons (Export as invoice, Add entry, Export CSV) and Group by date are on a second row.
+- Buttons, drop-downs and text/date fields now share one height (34 px).
+- README: added "Things to know" and "One-line install from GitHub".
+
 ## 0.7.0
 - **Settings** popup: the categories are now separate darker panels with rounded corners (General, GitHub) with a divider line and space between them. **Check now** (and Update and restart) moved into the GitHub panel; Close stands alone at the bottom.
 - **Invoice settings**: From, General and Texts each sit in a darker rounded panel. The texts have **English / Français tabs** (the default invoice language opens first); switching shows that language's four text fields, and both languages are saved together.
