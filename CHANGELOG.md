@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+- **Settings** popup: the categories are now separate darker panels with rounded corners (General, GitHub) with a divider line and space between them. **Check now** (and Update and restart) moved into the GitHub panel; Close stands alone at the bottom.
+- **Invoice settings**: From, General and Texts each sit in a darker rounded panel. The texts have **English / Français tabs** (the default invoice language opens first); switching shows that language's four text fields, and both languages are saved together.
+- Colors: orange (Reset filters, notices) is now `#edad2f`; danger (Stop, delete, errors) is `#ed2f6f`, in light and dark mode.
+- Icons moved to `app/frontend/static/icons/` (`index.html` and the launcher icon path in the README updated).
+
 ## 0.6.0
 - **Bug fix:** the Company and Project filters in the Tracker tab were empty (the option lists were handed to `replaceChildren` as an array, which turned them into text). They list the companies and projects again.
 - **Reset filters** button (orange) next to the filters; it only appears while a filter is on.

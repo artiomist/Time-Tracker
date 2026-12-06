@@ -10,7 +10,7 @@ Self-hosted, local-only time tracker. Port 8432.
 
 ## Layout
 - `app/backend/main.py`: all API routes, rounding logic. `db.py`: schema, `MIGRATIONS` (columns added after 0.5.0), connection (`db_conn()` context manager). `invoice.py`: Excel/PDF rendering from a snapshot dict. `updater.py`: stdlib-only GitHub updater plus small launcher helpers (`sig`, `online`, `portbusy`).
-- `app/frontend/static/`: `index.html`, `app.js`, `style.css`.
+- `app/frontend/static/`: `index.html`, `app.js`, `style.css`; `icons/` holds the favicon and app icons.
 - `data/database/timetracker.db`, `data/exports/*.csv`, `data/invoices/*`: user data.
 
 ## Data model

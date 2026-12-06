@@ -57,7 +57,7 @@ SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY
 ```
 
 ## Launcher
-Command `./start.sh`, port 8432 (the launcher passes `AK_PORT` and `AK_LAUNCHER=1`), icon `app/frontend/static/favicon.svg`.
+Command `./start.sh`, port 8432 (the launcher passes `AK_PORT` and `AK_LAUNCHER=1`), icon `app/frontend/static/icons/favicon.svg`.
 
 Start/stop from the menu bar. All calls are plain JSON over HTTP:
 - `GET  /api/menu` -> `{"running": {...,"elapsed_seconds":N,"company_name","project_name"} | null, "projects": [{"id","label"}]}` (most recently used first)

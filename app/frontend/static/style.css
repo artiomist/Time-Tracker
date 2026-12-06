@@ -1,10 +1,10 @@
 :root {
   --bg: #f5f5f7; --card: #fff; --text: #1d1d1f; --muted: #6e6e73; --line: #e2e2e6;
-  --accent: #2f6fed; --accent-text: #fff; --danger: #d92d20; --run: #12a150; --warn: #d97706;
+  --accent: #2f6fed; --accent-text: #fff; --danger: #ed2f6f; --run: #12a150; --warn: #edad2f;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #1c1c1e; --card: #2a2a2d; --text: #f2f2f4; --muted: #9a9aa0; --line: #3b3b40;
-          --accent: #3d78f0; --danger: #f1675d; --run: #3ddc84; --warn: #f59e0b; }
+          --accent: #3d78f0; --danger: #ed2f6f; --run: #3ddc84; --warn: #edad2f; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
@@ -106,3 +106,14 @@ dialog { max-height: 92vh; overflow: auto; }
 .company-bill { margin: -4px 0 8px; font-size: 12px; white-space: pre-line; }
 .upd-status { margin: 4px 0 10px; }
 td.files a { margin-right: 6px; }
+
+.panel { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 14px 4px; margin-bottom: 12px; }
+.panel .dlg-heading, .panel-title { margin: 0 0 10px; font-size: 13px; color: var(--muted); border: 0; padding: 0; }
+.panel input, .panel select, .panel textarea { background: var(--card); }
+.panel-actions { display: flex; gap: 8px; margin-bottom: 10px; }
+.divider { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.tab { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--muted); padding: 5px 14px;
+       border-radius: 6px; cursor: pointer; }
+.tab:hover { color: var(--text); }
+.tab.active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }

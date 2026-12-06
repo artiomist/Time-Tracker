@@ -87,14 +87,26 @@ function toast(msg) {
 }
 
 // Generic modal: form fields, or just a confirmation. Resolves to values object or null.
-function formDialog({ title, message, fields = [], ok = 'Save', danger = false, wide = false }) {
+function formDialog({ title, message, fields = [], ok = 'Save', danger = false, wide = false, panels = false }) {
   return new Promise(resolve => {
     const dlg = $('#dlg');
     let settled = false;
     const finish = v => { if (settled) return; settled = true; if (dlg.open) dlg.close(); resolve(v); };
-    const inputs = {}, previews = [];
+    const inputs = {}, previews = [], tabbed = [];
     const rows = fields.map(f => {
       let inp;
+      if (f.type === 'tabs') {  // language tabs: show only the fields whose `tab` matches
+        let current = f.value || f.tabs[0].value;
+        const btns = f.tabs.map(t => h('button', { type: 'button', class: 'tab', onclick: () => show(t.value) }, t.label));
+        const show = v => {
+          current = v;
+          f.tabs.forEach((t, i) => btns[i].classList.toggle('active', t.value === v));
+          tabbed.forEach(([tf, el]) => { el.hidden = tf.tab !== v; });
+        };
+        const bar = h('div', { class: 'tabs' }, ...btns);
+        setTimeout(() => show(current));
+        return bar;
+      }
       if (f.type === 'heading') return h('h4', { class: 'dlg-heading' }, f.label);
       if (f.type === 'preview') { const el = h('div', { class: 'preview' }); previews.push([f, el]); return el; }
       if (f.type === 'checkbox') {
@@ -120,14 +132,23 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
         inp = h('input', { type: f.type || 'text', value: f.value ?? '', step: f.step, required: f.required });
       }
       inputs[f.name] = inp;
-      return h('label', { class: 'field' }, h('span', {}, f.label), inp);
+      const row = h('label', { class: 'field' }, h('span', {}, f.label), inp);
+      if (f.tab) tabbed.push([f, row]);
+      return row;
+    });
+    // With `panels`, each heading starts a darker rounded panel holding the fields that follow it.
+    const body = [];
+    let panel = null;
+    fields.forEach((f, i) => {
+      if (panels && f.type === 'heading') { panel = h('div', { class: 'panel' }); body.push(panel); }
+      (panel || { append: x => body.push(x) }).append(rows[i]);
     });
     const form = h('form', {
       onsubmit: ev => {
         ev.preventDefault();
         const out = {};
         for (const f of fields) {
-          if (f.type === 'heading' || f.type === 'preview') continue;
+          if (f.type === 'heading' || f.type === 'preview' || f.type === 'tabs') continue;
           const i = inputs[f.name];
           if (f.type === 'checkbox') { out[f.name] = i.checked; continue; }
           if (f.type !== 'time') { out[f.name] = i.value; continue; }
@@ -140,7 +161,7 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
     },
       h('h3', {}, title),
       message ? h('p', { class: 'muted' }, message) : null,
-      rows,
+      body,
       h('div', { class: 'dlg-actions' },
         h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Cancel'),
         h('button', { type: 'submit', class: 'btn ' + (danger ? 'danger-solid' : 'primary') }, ok)));
@@ -598,14 +619,13 @@ async function numberingDialog(first) {
 async function profileDialog() {
   const p = invProfile || await api('/invoices/profile');
   const t = (lg, k) => (p.texts[lg] || {})[k] || '';
-  const textFields = (lg, title) => [
-    { type: 'heading', label: title },
-    { name: `${lg}_comments`, label: 'Comments (under "Bill to")', type: 'textarea', rows: 2, value: t(lg, 'comments') },
-    { name: `${lg}_payment`, label: 'Payment instructions', type: 'textarea', rows: 2, value: t(lg, 'payment') },
-    { name: `${lg}_contact`, label: 'Questions / contact line', type: 'textarea', rows: 2, value: t(lg, 'contact') },
-    { name: `${lg}_thanks`, label: 'Closing line', type: 'textarea', rows: 2, value: t(lg, 'thanks') },
+  const textFields = lg => [
+    { tab: lg, name: `${lg}_comments`, label: lg === 'fr' ? 'Commentaires (sous "Facturer à")' : 'Comments (under "Bill to")', type: 'textarea', rows: 2, value: t(lg, 'comments') },
+    { tab: lg, name: `${lg}_payment`, label: lg === 'fr' ? 'Instructions de paiement' : 'Payment instructions', type: 'textarea', rows: 2, value: t(lg, 'payment') },
+    { tab: lg, name: `${lg}_contact`, label: lg === 'fr' ? 'Questions / contact' : 'Questions / contact line', type: 'textarea', rows: 2, value: t(lg, 'contact') },
+    { tab: lg, name: `${lg}_thanks`, label: lg === 'fr' ? 'Mot de la fin' : 'Closing line', type: 'textarea', rows: 2, value: t(lg, 'thanks') },
   ];
-  const r = await formDialog({ title: 'Invoice settings', wide: true, fields: [
+  const r = await formDialog({ title: 'Invoice settings', wide: true, panels: true, fields: [
     { type: 'heading', label: 'From (printed top left)' },
     { name: 'from_name', label: 'Your name or business', value: p.from_name, required: true },
     { name: 'from_tagline', label: 'Title / tagline (optional)', value: p.from_tagline },
@@ -617,8 +637,10 @@ async function profileDialog() {
     { name: 'currency', label: 'Currency shown in the amount column (optional, e.g. CAD)', value: p.currency },
     { name: 'default_language', label: 'Default invoice language', type: 'select', value: p.default_language,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
-    ...textFields('en', 'Texts when the invoice is in English'),
-    ...textFields('fr', 'Textes quand la facture est en français'),
+    { type: 'heading', label: 'Texts (per invoice language)' },
+    { type: 'tabs', value: p.default_language === 'fr' ? 'fr' : 'en', tabs: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
+    ...textFields('en'),
+    ...textFields('fr'),
   ] });
   if (!r) return false;
   const texts = {};
@@ -737,15 +759,19 @@ function settingsDialog() {
   dlg.onclose = null;
   dlg.replaceChildren(h('div', {},
     h('h3', {}, 'Settings'),
-    h('label', { class: 'field' }, h('span', {}, 'Rounding (re-rounds entries not yet invoiced)'), rounding),
-    h('label', { class: 'field' }, h('span', {}, 'Time format'), fmt),
-    h('label', { class: 'check' }, sleep, 'Stop on sleep'),
-    h('p', { class: 'muted hint' }, 'End the running timer at the moment the computer goes to sleep. Off by default.'),
-    h('h4', { class: 'dlg-heading' }, `Updates (this is v${settings.version})`),
-    h('label', { class: 'field' }, h('span', {}, 'GitHub repository (owner/repo). Not needed for a git clone or TT_GITHUB_REPO.'), repoIn),
-    h('div', { class: 'muted hint upd-status' }, updStatus),
+    h('div', { class: 'panel' },
+      h('h4', { class: 'panel-title' }, 'General'),
+      h('label', { class: 'field' }, h('span', {}, 'Rounding (re-rounds entries not yet invoiced)'), rounding),
+      h('label', { class: 'field' }, h('span', {}, 'Time format'), fmt),
+      h('label', { class: 'check' }, sleep, 'Stop on sleep'),
+      h('p', { class: 'muted hint' }, 'End the running timer at the moment the computer goes to sleep. Off by default.')),
+    h('hr', { class: 'divider' }),
+    h('div', { class: 'panel' },
+      h('h4', { class: 'panel-title' }, `GitHub (this is v${settings.version})`),
+      h('label', { class: 'field' }, h('span', {}, 'GitHub repository (owner/repo). Not needed for a git clone or TT_GITHUB_REPO.'), repoIn),
+      h('div', { class: 'muted hint upd-status' }, updStatus),
+      h('div', { class: 'panel-actions' }, checkBtn, installBtn)),
     h('div', { class: 'dlg-actions' },
-      checkBtn, installBtn,
       h('button', { type: 'button', class: 'btn primary', onclick: () => dlg.close() }, 'Close'))));
   dlg.className = '';
   dlg.showModal();
