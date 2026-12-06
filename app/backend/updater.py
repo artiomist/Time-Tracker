@@ -4,6 +4,7 @@ Where the repository comes from (first match wins):
   1. TT_GITHUB_REPO environment variable        "owner/repo" or a github.com URL
   2. the `origin` remote of the git checkout    (when the app folder is a git clone)
   3. the "GitHub repository" field in Settings  (stored in the database)
+  4. DEFAULT_REPO below                          (the project's own repository)
 
 An update is available when VERSION.md on the repository's default branch is higher than the local one.
   - git checkout:  `git pull --ff-only`
@@ -36,6 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = Path(os.environ.get("TT_DB_PATH", ROOT / "data" / "database" / "timetracker.db"))
 SKIP_TOP = {"data", "runtime", ".git", "__pycache__", ".DS_Store"}  # never replaced, never backed up
+DEFAULT_REPO = "artiomist/Time-Tracker"
 TIMEOUT = 8
 UA = {"User-Agent": "time-tracker-updater"}
 
@@ -75,7 +77,7 @@ def detect_repo():
             return repo, "Settings"
     except Exception:
         pass
-    return None, ""
+    return DEFAULT_REPO, "default"
 
 
 def local_version():

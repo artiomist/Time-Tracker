@@ -292,6 +292,7 @@ class SettingsIn(BaseModel):
     rounding: Optional[str] = None
     stop_on_sleep: Optional[bool] = None
     time_format: Optional[str] = None
+    multi_project_invoice: Optional[bool] = None  # one invoice may cover several projects of one company
     github_repo: Optional[str] = None  # "owner/repo" or a GitHub URL; '' clears it
 
 
@@ -311,10 +312,11 @@ class NumberingIn(BaseModel):
     prefix: str = ""
     pad: int = 0
     next: int
+    unlock: bool = False  # must be true to change the numbering once it is locked
 
 
 class InvoiceIn(BaseModel):
-    project_id: int
+    project_id: Optional[int] = None  # optional: the entries decide (one company; one project unless the setting allows more)
     entry_ids: list[int]
     invoice_date: Optional[str] = None
     language: Optional[str] = None
@@ -525,6 +527,8 @@ def list_entries(company_id: Optional[int] = None, project_id: Optional[int] = N
 @app.post("/api/entries")
 def add_entry(body: EntryIn):
     d, st, en = parse_date(body.date), parse_time(body.start_time), parse_time(body.end_time)
+    if en <= st:
+        raise HTTPException(422, "The end time must be later than the start time.")
     secs = span_seconds(d, st, en)
     with db.db_conn() as c:
         if not c.execute("SELECT 1 FROM projects WHERE id=?", (body.project_id,)).fetchone():
@@ -614,6 +618,7 @@ def get_settings():
         return {"rounding": get_setting(c, "rounding", "up"),
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
                 "time_format": get_setting(c, "time_format", "24h"),
+                "multi_project_invoice": get_setting(c, "multi_project_invoice", "0") == "1",
                 "github_repo": get_setting(c, "github_repo", ""),
                 "version": VERSION}
 
@@ -636,6 +641,8 @@ def put_settings(body: SettingsIn):
             set_setting(c, "time_format", body.time_format)
         if body.stop_on_sleep is not None:
             set_setting(c, "stop_on_sleep", "1" if body.stop_on_sleep else "0")
+        if body.multi_project_invoice is not None:
+            set_setting(c, "multi_project_invoice", "1" if body.multi_project_invoice else "0")
         if body.rounding is not None:
             set_setting(c, "rounding", body.rounding)
             # Re-round entries not yet invoiced; invoiced ones stay untouched.
@@ -646,6 +653,7 @@ def put_settings(body: SettingsIn):
         return {"rounding": get_setting(c, "rounding", "up"),
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
                 "time_format": get_setting(c, "time_format", "24h"),
+                "multi_project_invoice": get_setting(c, "multi_project_invoice", "0") == "1",
                 "github_repo": get_setting(c, "github_repo", "")}
 
 
@@ -707,12 +715,24 @@ def format_number(prefix, pad, seq):
     return f"{prefix}{str(seq).zfill(pad) if pad else seq}"
 
 
+def next_free_seq(conn, prefix, pad, start):
+    """First sequence >= start whose seq and formatted number are both unused, so numbers stay unique
+    even when the prefix or digit count was changed."""
+    seq = start
+    while conn.execute("SELECT 1 FROM invoices WHERE seq=? OR number=?",
+                       (seq, format_number(prefix, pad, seq))).fetchone():
+        seq += 1
+    return seq
+
+
 def numbering(conn):
     last = get_setting(conn, "invoice_last_seq", None)
     prefix, pad = get_setting(conn, "invoice_prefix", ""), int(get_setting(conn, "invoice_pad", "0"))
-    out = {"configured": last is not None, "prefix": prefix, "pad": pad, "next": None, "next_number": None}
+    # Locked after the first setup (a database configured by an older version counts as locked too).
+    locked = last is not None and get_setting(conn, "invoice_numbering_locked", "1") == "1"
+    out = {"configured": last is not None, "locked": locked, "prefix": prefix, "pad": pad, "next": None, "next_number": None}
     if last is not None:
-        out["next"] = int(last) + 1
+        out["next"] = next_free_seq(conn, prefix, pad, int(last) + 1)
         out["next_number"] = format_number(prefix, pad, out["next"])
     return out
 
@@ -779,12 +799,24 @@ def put_numbering(body: NumberingIn):
     if len(prefix) > 12 or not 0 <= body.pad <= 10 or body.next < 1:
         raise HTTPException(422, "Prefix: up to 12 characters. Digits: 0 to 10. Next number: 1 or more.")
     with db.db_conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if numbering(c)["locked"] and not body.unlock:
+            raise HTTPException(409, "The numbering is locked to keep invoice numbers consistent. Unlock it first.")
         top = c.execute("SELECT MAX(seq) AS m FROM invoices").fetchone()["m"] or 0
         if body.next <= top:
             raise HTTPException(409, f"The next number must be higher than the last invoice ({top}): numbers are never reused.")
+        # The new format must not produce a number that an existing invoice already has (only possible when the
+        # prefix or digit count changed). Look ahead so the clash is caught now, not at the 50th invoice.
+        used = {r["number"] for r in c.execute("SELECT number FROM invoices")}
+        for seq in range(body.next, body.next + 1000):
+            n = format_number(prefix, body.pad, seq)
+            if n in used:
+                raise HTTPException(409, f"With this format the invoice number {n} would be used twice (it already exists). "
+                                         "Change the prefix, the digits or the next number.")
         set_setting(c, "invoice_prefix", prefix)
         set_setting(c, "invoice_pad", str(body.pad))
         set_setting(c, "invoice_last_seq", str(body.next - 1))
+        set_setting(c, "invoice_numbering_locked", "1")
         return numbering(c)
 
 
@@ -797,13 +829,15 @@ def list_invoices():
             d = dict(r)
             snap = json.loads(c.execute("SELECT snapshot FROM invoices WHERE id=?", (r["id"],)).fetchone()["snapshot"])
             d["currency"] = snap.get("currency", "")
+            if len(snap.get("projects") or []) > 1:
+                d["project_name"] = " + ".join(snap["projects"])
             out.append(d)
         return out
 
 
 @app.post("/api/invoices")
 def create_invoice(body: InvoiceIn):
-    """Turn the given finished, not-yet-invoiced entries of one project into an invoice (one line per date)."""
+    """Turn the given finished, not-yet-invoiced entries of one company into an invoice (one line per date, per project)."""
     formats = [f for f in dict.fromkeys(body.formats) if f in ("xlsx", "pdf")]
     if not formats:
         raise HTTPException(422, "Choose at least one file format (Excel or PDF)")
@@ -814,13 +848,6 @@ def create_invoice(body: InvoiceIn):
     try:
         with db.db_conn() as c:
             c.execute("BEGIN IMMEDIATE")  # numbering is allocated inside this transaction: no duplicates possible
-            proj = c.execute("SELECT * FROM projects WHERE id=?", (body.project_id,)).fetchone()
-            if not proj:
-                raise HTTPException(404, "Project not found")
-            comp = c.execute("SELECT * FROM companies WHERE id=?", (proj["company_id"],)).fetchone()
-            rate = proj["hourly_rate"]
-            if rate is None:
-                raise HTTPException(422, f'Project "{proj["name"]}" has no hourly rate. Set it in Companies & Projects first.')
             profile = load_profile(c)
             if not profile["from_name"]:
                 raise HTTPException(422, "Fill in your invoice details first (Invoices tab, Invoice settings).")
@@ -834,22 +861,44 @@ def create_invoice(body: InvoiceIn):
             if len(rows) != len(ids):
                 raise HTTPException(404, "Some entries no longer exist. Reload the page.")
             for r in rows:
-                if r["project_id"] != body.project_id:
-                    raise HTTPException(422, "All entries must belong to the same project")
                 if r["end_time"] is None:
                     raise HTTPException(409, "A running entry cannot be invoiced. Stop the timer first.")
                 if r["invoiced"]:
                     raise HTTPException(409, f"Entry of {r['date']} is already invoiced. Reload the page.")
+            if len({r["company_id"] for r in rows}) > 1:
+                raise HTTPException(422, "An invoice can only cover one company. Select entries of a single company.")
+            project_ids = list(dict.fromkeys(r["project_id"] for r in rows))
+            if body.project_id is not None and project_ids != [body.project_id]:
+                raise HTTPException(422, "All entries must belong to the selected project")
+            multi = len(project_ids) > 1
+            if multi and get_setting(c, "multi_project_invoice", "0") != "1":
+                raise HTTPException(422, "These entries belong to several projects. Select one project, or turn on "
+                                         "\"Invoice several projects at once\" in Settings.")
+            projects = {pr["id"]: pr for pr in c.execute(
+                f"SELECT * FROM projects WHERE id IN ({','.join('?' * len(project_ids))})", project_ids)}
+            norate = [projects[i]["name"] for i in project_ids if projects[i]["hourly_rate"] is None]
+            if norate:
+                raise HTTPException(422, "No hourly rate for: " + ", ".join(f'"{n}"' for n in norate) +
+                                         ". Set it in Companies & Projects first.")
+            first = projects[project_ids[0]]  # the invoice row points at the first project; the snapshot lists them all
+            proj = first
+            comp = c.execute("SELECT * FROM companies WHERE id=?", (proj["company_id"],)).fetchone()
 
-            by_date = {}
+            # One line per date; with several projects, one line per date and project (each at its own rate).
+            groups = {}
             for r in rows:
-                by_date.setdefault(r["date"], []).append(r)
+                groups.setdefault((r["date"], r["project_id"]), []).append(r)
             lines = []
-            for d, group in sorted(by_date.items()):
+            for (d, pid), group in sorted(groups.items(), key=lambda kv: (kv[0][0], project_ids.index(kv[0][1]))):
+                pr = projects[pid]
+                rate = pr["hourly_rate"]
                 minutes = sum(r["rounded_minutes"] or 0 for r in group)
                 comments = list(dict.fromkeys(" ".join(r["comment"].split()) for r in group if r["comment"].strip()))
+                text = "; ".join(comments) or pr["name"]
+                if multi:
+                    text = f"{pr['name']}: {text}" if comments else pr["name"]
                 hours = round(minutes / 60, 2)
-                lines.append({"date": d, "description": "; ".join(comments) or proj["name"], "hours": hours,
+                lines.append({"date": d, "description": text, "hours": hours,
                               "rate": rate, "total": money2(Decimal(str(hours)) * Decimal(str(rate)))})
             total_minutes = sum(r["rounded_minutes"] or 0 for r in rows)
             total_amount = money2(sum(Decimal(str(x["total"])) for x in lines))
@@ -857,19 +906,17 @@ def create_invoice(body: InvoiceIn):
             lang = body.language or comp["language"] or profile["default_language"]
             if lang not in invoice_mod.LANGUAGES:
                 raise HTTPException(422, "language must be 'en' or 'fr'")
-            seq = num_cfg["next"]
-            while c.execute("SELECT 1 FROM invoices WHERE seq=? OR number=?",
-                            (seq, format_number(num_cfg["prefix"], num_cfg["pad"], seq))).fetchone():
-                seq += 1
+            seq = next_free_seq(c, num_cfg["prefix"], num_cfg["pad"], num_cfg["next"])
             number = format_number(num_cfg["prefix"], num_cfg["pad"], seq)
             snap = {
                 "number": number, "language": lang, "invoice_date": inv_date, "currency": profile["currency"],
                 "from": {"name": profile["from_name"], "tagline": profile["from_tagline"],
                          "address": profile["from_address"], "website": profile["from_website"],
                          "email": profile["from_email"], "phone": profile["from_phone"]},
-                "to": {"person": proj["invoice_person"] or comp["invoice_person"], "company": comp["name"],
-                       "address": proj["invoice_address"] or comp["invoice_address"]},
+                "to": {"person": (proj["invoice_person"] if not multi else "") or comp["invoice_person"], "company": comp["name"],
+                       "address": (proj["invoice_address"] if not multi else "") or comp["invoice_address"]},
                 "texts": profile["texts"][lang], "lines": lines,
+                "projects": [projects[i]["name"] for i in project_ids],
                 "total_hours": round(total_minutes / 60, 2), "total_amount": total_amount,
             }
             cur = c.execute(
@@ -884,6 +931,8 @@ def create_invoice(body: InvoiceIn):
             for fmt in formats:  # still inside the transaction: if a file cannot be written, nothing is saved
                 written.append(render_invoice(snap, fmt))
             result = invoice_dict(c.execute(INVOICE_SQL + " WHERE i.id=?", (iid,)).fetchone())
+            if multi:
+                result["project_name"] = " + ".join(snap["projects"])
     except HTTPException:
         raise
     except Exception as e:

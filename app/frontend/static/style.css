@@ -123,3 +123,10 @@ td.files a { margin-right: 6px; }
 .btn:not(.big) { display: inline-flex; align-items: center; justify-content: center; }
 .actions-row { margin-top: 10px; }
 #fSearch { width: 200px; }
+
+/* the display rules above must never defeat the hidden attribute */
+[hidden] { display: none !important; }
+.dlg-error { color: var(--danger); font-size: 13px; margin: 0 0 8px; white-space: pre-line; }
+.lock-note { margin: 8px 0 6px; }
+input:disabled, select:disabled, textarea:disabled { opacity: .6; cursor: not-allowed; }
+.gh-link { margin: 0 0 10px; font-size: 13px; }

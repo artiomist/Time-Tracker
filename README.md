@@ -22,10 +22,12 @@ curl -L https://github.com/OWNER/REPO/archive/HEAD.tar.gz | tar xz && cd REPO-* 
 # Windows (PowerShell), with git
 git clone https://github.com/OWNER/REPO.git; cd REPO; .\start.bat
 ```
-Private repository: `gh repo clone OWNER/REPO` (GitHub CLI) or a clone URL with your token, and set `TT_GITHUB_TOKEN` for updates.
+Private repository: `gh repo clone OWNER/REPO` (GitHub CLI) or a clone URL with your token, and set `TT_GITHUB_TOKEN` for updates. `start.sh` creates the venv and installs the dependencies itself. When you first push, run `git update-index --chmod=+x start.sh` so the script stays executable.
+
+This project: https://github.com/artiomist/Time-Tracker (also the default update source).
 
 ## Updates
-On every start the launcher looks at `VERSION.md` on the repository's default branch. If it is higher, it installs the update (`git pull --ff-only` in a clone; otherwise it downloads the branch zip, saves the old files in `runtime/backups/` and copies the new ones over, never touching `data/`) and restarts itself. The repository is read from `TT_GITHUB_REPO`, else the git `origin` remote, else **Settings > GitHub repository**. **Settings** also has *Check now* and *Update and restart* (the header shows a green badge when an update is waiting). Turn it off with `--no-update` or `TT_AUTO_UPDATE=0`. Release a new version by bumping `VERSION.md` and pushing.
+On every start the launcher looks at `VERSION.md` on the repository's default branch. If it is higher, it installs the update (`git pull --ff-only` in a clone; otherwise it downloads the branch zip, saves the old files in `runtime/backups/` and copies the new ones over, never touching `data/`) and restarts itself. The repository is read from `TT_GITHUB_REPO`, else the git `origin` remote, else **Settings > GitHub repository**, else the built-in default `artiomist/Time-Tracker` (its link is shown in Settings). **Settings** also has *Check now* and *Update and restart* (the header shows a green badge when an update is waiting). Turn it off with `--no-update` or `TT_AUTO_UPDATE=0`. Release a new version by bumping `VERSION.md` and pushing.
 
 ## Use
 - **Companies & Projects** tab: create companies, add projects (optional hourly rate), archive/rename/delete.
@@ -33,18 +35,18 @@ On every start the launcher looks at `VERSION.md` on the repository's default br
 - The timer stops by itself when nobody touched the keyboard or mouse for 5 minutes (it ends at the last activity, so the idle time is not billed). Change the limit with `./start.sh TT_IDLE_MINUTES=10`, or `TT_IDLE_MINUTES=0` to turn it off.
 - Tick **Stop on sleep** (Settings, off by default) to also end the timer when the Mac goes to sleep; it ends at the moment the Mac fell asleep. The page says why a timer stopped.
 - **Resume** (play icon on the last row): for 15 minutes after the last entry ended, it reopens that entry and the timer keeps running on the same row. The gap between the stop and the resume counts as time worked. Not offered for invoiced entries.
-- Forgot to start? **+ Add entry** (or the pencil icon on any row) to set date, start, end, comment.
+- Forgot to start? **+ Add entry** (or the pencil icon on any row) to set date, start, end, comment. A new entry's end must be later than its start.
 - **Settings** (gear icon, top right): rounding *up* to the next 15 min (default) or *nearest* 15 min (changing it re-rounds entries not yet marked invoiced), **Stop on sleep**, and the time format (24-hour by default, or AM/PM).
 - **Search box** (Tracker, filter row): type to narrow the list by date, company, project, comment or time; totals and *Export as invoice* follow what is visible. **Group by date** (checkbox, remembered) groups each day's entries per project with a summary row; off shows the plain list.
 - When a day has two or more entries for the same project, a greyed summary row above them shows the summed actual and rounded time and the comments joined. It is only a display grouping: totals, CSV and the database are unchanged.
-- **Reset filters** (orange) clears every filter and only shows while one is on.
+- **Reset filters** (orange) clears every filter and only shows while one is on. The Invoices tab has the same *Reset filter* button when its status filter is not *All invoices*.
 - Tick **Inv.** by hand for an entry you invoiced elsewhere; entries exported by the app are locked to their invoice. **Paid** records that the client paid.
 
 ## Invoices
 1. **Invoices > Invoice settings**: your name, address, website, email, currency and the texts printed on the invoice (in English and in French). **Invoices > Numbering** (or the first export) asks for prefix, digits and the first number.
 2. **Companies & Projects > edit company**: contact person, address and invoice language of the client. A project may override contact and address. The project needs an hourly rate.
-3. **Tracker**: filter on one project (and dates if you like). **Export as invoice (N)** takes the visible entries that are not invoiced yet, one line per date with the rounded time, and creates the Excel and/or PDF in `data/invoices/`.
-4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused.
+3. **Tracker**: filter on one company and one project (and dates if you like). **Export as invoice (N)** takes the visible entries that are not invoiced yet, one line per date with the rounded time, and creates the Excel and/or PDF in `data/invoices/`. If the visible entries span several companies or projects, a popup asks you to select just one. Turn on **Settings > Invoice several projects at once** to let one invoice cover several projects of one company (one line per date and project, each at its own rate).
+4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused. After the first setup the **Numbering** dialog is locked to keep the numbering consistent; untick *Locked* (and confirm) to change it. A new format is refused if it would produce a number an existing invoice already has.
 PDF text uses a system Unicode font when one is found (Arial, DejaVu...), otherwise Helvetica, which covers French and other Western European names.
 - **Export CSV** writes the filtered entries to `data/exports/` and reveals the file in Finder.
 
@@ -62,23 +64,6 @@ SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY
 * Excel totals: they are formulas, so a previewer that doesn't calculate (such as Quick Look) may show them blank. Excel and LibreOffice are fine, and the PDF always shows them.
 * Updates need `VERSION.md`: the repository must have `VERSION.md` in its root and you bump it for each release. Updating a git clone uses `git pull`; a repo with local changes will warn and skip.
 * Windows log: `start.bat` logs the startup steps to `runtime\logs\start.log`, but not the app's own output the way `start.sh` does.
-
-## One-line install from GitHub (no zip)
-
-Replace `OWNER/REPO` with your repository:
-
-```
-# macOS / Linux with git (recommended, updates then use git pull)
-git clone https://github.com/OWNER/REPO.git && cd REPO && ./start.sh
-
-# macOS / Linux without git
-curl -L https://github.com/OWNER/REPO/archive/HEAD.tar.gz | tar xz && cd REPO-* && ./start.sh
-
-# Windows PowerShell
-git clone https://github.com/OWNER/REPO.git; cd REPO; .\start.bat
-```
-
-`start.sh` creates the venv and installs dependencies itself. For a private repository use `gh repo clone OWNER/REPO` and set `TT_GITHUB_TOKEN`. When you first push, run `git update-index --chmod=+x start.sh` so the script stays executable.
 
 ## Launcher
 Command `./start.sh`, port 8432 (the launcher passes `AK_PORT` and `AK_LAUNCHER=1`), icon `app/frontend/static/icons/favicon.svg`.

@@ -51,7 +51,7 @@
       <div class="filters actions-row">
         <label class="check"><input type="checkbox" id="groupByDate"> Group by date</label>
         <span class="spacer"></span>
-        <button class="btn" id="invoiceBtn" hidden>Export as invoice</button>
+        <button class="btn" id="invoiceBtn">Export as invoice</button>
         <button class="btn" id="addEntryBtn">+ Add entry</button>
         <button class="btn" id="exportBtn">Export CSV</button>
       </div>
@@ -78,6 +78,7 @@
           <option value="unpaid">Unpaid</option>
           <option value="paid">Paid</option>
         </select>
+        <button class="btn reset" id="invReset" hidden>&#10005; Reset filter</button>
         <span class="spacer"></span>
         <button class="btn" id="invNumberingBtn">Numbering</button>
         <button class="btn" id="invSettingsBtn">Invoice settings</button>

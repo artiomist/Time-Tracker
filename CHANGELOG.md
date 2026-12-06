@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+- **Settings > GitHub**: shows the repository link (https://github.com/artiomist/Time-Tracker). It is also the built-in default for updates, used when no `TT_GITHUB_REPO`, git remote or Settings value exists.
+- **.gitignore**: `/_versions/` added.
+- **Bug fix:** *Reset filters* (and the invoice button) were always visible because a button style overrode the `hidden` attribute. Hidden elements are now really hidden: *Reset filters* only shows while a filter is changed.
+- **Export as invoice** is always visible. When the visible entries are not valid for one invoice (more than one company, or more than one project) an info popup asks you to select only one company and one project; another popup explains when there is nothing to invoice or a rate is missing.
+- **Add entry**: the end time must be later than the start time (checked in the dialog and by the server, `422`). Editing an existing entry still allows a session that crossed midnight.
+- New setting **Invoice several projects at once** (Settings > General, off by default). One invoice may then cover several projects of one company: one line per date and project, each at its own rate, descriptions prefixed with the project name, the Invoices tab shows `P1 + P2`. An invoice never mixes companies. `POST /api/invoices` no longer needs `project_id` (the entries decide).
+- **Numbering lock**: after the first setup the Numbering dialog is locked (fields disabled, *Locked* checkbox at the bottom with an explanation). Unchecking it asks for confirmation because it can break the numbering; saving locks it again. The server refuses changes unless `unlock` is sent. Databases from older versions start locked.
+- **Unique numbers**: saving the numbering also checks the next 1000 numbers of the new format against the existing invoices and refuses a clash (possible after changing the prefix or digits). The next number shown and used skips any number already taken.
+- **Invoices tab**: a *Reset filter* button appears when the status filter is not *All invoices*.
+- README: removed the duplicate GitHub install section.
+
 ## 0.7.1
 - Settings and Invoice settings: each panel's title now sits above the panel, not inside it.
 - **Bug fix:** the English / Français tabs in Invoice settings did not switch. There is now one set of fields (comments, payment instructions, questions / contact, closing line) shown once; switching the tab swaps their contents to that language, and both languages are kept and saved together.
