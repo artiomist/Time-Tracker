@@ -44,6 +44,31 @@ function parseTimeInput(str) {  // "14:30", "2:30 pm", "2:30PM" -> "14:30"; null
   return `${pad(hh)}:${pad(mm)}`;
 }
 
+// Phone: only digits are kept (letters, commas, dashes... are ignored) and shown as (123) 456-7890.
+function phoneDigits(str) {
+  let d = String(str ?? '').replace(/\D/g, '');
+  if (d.length > 10 && d[0] === '1') d = d.slice(1);  // pasted with the country code
+  return d.slice(0, 10);
+}
+function formatPhone(d) {
+  if (!d) return '';
+  if (d.length <= 3) return `(${d}`;
+  if (d.length <= 6) return `(${d.slice(0, 3)}) ${d.slice(3)}`;
+  return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
+}
+function attachPhoneMask(inp) {  // reformats while typing and keeps the caret next to the same digit
+  inp.addEventListener('input', () => {
+    const caret = inp.selectionStart ?? inp.value.length;
+    const before = (inp.value.slice(0, caret).match(/\d/g) || []).length;
+    const digits = phoneDigits(inp.value);
+    inp.value = formatPhone(digits);
+    let pos = 0, seen = 0;
+    if (before > 0) for (pos = 0; pos < inp.value.length && seen < Math.min(before, digits.length); pos++) if (/\d/.test(inp.value[pos])) seen++;
+    try { inp.setSelectionRange(pos, pos); } catch { /* not supported */ }
+  });
+}
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -135,6 +160,11 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
         inp = h('textarea', { rows: f.rows || 3 }, f.value || '');
       } else {
         inp = h('input', { type: f.type || 'text', value: f.value ?? '', step: f.step, required: f.required });
+        if (f.mask === 'phone') {
+          inp.setAttribute('inputmode', 'tel'); inp.setAttribute('autocomplete', 'tel');
+          inp.setAttribute('placeholder', '(123) 456-7890');
+          attachPhoneMask(inp);
+        }
       }
       if (f.disabled) inp.disabled = true;
       inputs[f.name] = inp;
@@ -340,6 +370,14 @@ function renderFilterUi() {
   const n = invoiceable().length;
   $('#invoiceBtn').textContent = `Export as invoice (${n})`;
   $('#invoiceBtn').title = 'Invoice the visible entries that are not invoiced yet (one company; one project unless Settings allows several)';
+  // Warn when a project is selected and some of its visible entries are already on an invoice.
+  const already = entries.filter(e => e.end_time && e.invoiced).length;
+  const warn = $('#invoicedWarn');
+  warn.hidden = !($('#fProject').value !== '' && $('#fInvoiced').value === '' && already > 0);
+  if (!warn.hidden) {
+    warn.textContent = `\u26A0 ${already} of the entries shown ${already === 1 ? 'was' : 'were'} already invoiced and will not be included in a new invoice.`
+      + (n ? ` Only the ${n} not yet invoiced ${n === 1 ? 'entry' : 'entries'} will be exported.` : '');
+  }
 }
 
 async function resetFilters() {
@@ -598,11 +636,19 @@ function renderInvoices() {
           onchange: ev => patchInvoice(i, { paid: ev.target.checked }) }),
         i.paid_on ? paidDate : null)),
       h('td', { class: 'files' },
-        h('a', { class: 'link', href: `/api/invoices/${i.id}/file/xlsx`, download: true }, 'Excel'),
-        h('a', { class: 'link', href: `/api/invoices/${i.id}/file/pdf`, download: true }, 'PDF')),
+        h('button', { class: 'link', title: 'Show the Excel file in the file browser (created if it does not exist, never replaced)',
+          onclick: () => openInvoiceFile(i, 'xlsx') }, 'Excel'),
+        h('button', { class: 'link', title: 'Show the PDF in the file browser (created if it does not exist, never replaced)',
+          onclick: () => openInvoiceFile(i, 'pdf') }, 'PDF')),
       h('td', { class: 'actions' }, iconBtn('trash', 'Delete invoice (releases its entries)', 'danger', () => deleteInvoice(i))));
   }));
 }
+
+// Opens the folder with the file. A missing file is created first; an existing one (it may have been edited) is never replaced.
+const openInvoiceFile = (i, fmt) => act(async () => {
+  const r = await api(`/invoices/${i.id}/file/${fmt}/open`, { method: 'POST' });
+  toast(r.created ? `${r.name} did not exist: it was created and its folder opened.` : `Opened the folder of ${r.name} (the file was not changed).`);
+});
 
 const patchInvoice = (i, body) => act(async () => { await api('/invoices/' + i.id, { method: 'PATCH', body }); await loadInvoices(); await loadEntries(); });
 
@@ -669,22 +715,30 @@ async function profileDialog() {
     { name: 'from_tagline', label: 'Title / tagline (optional)', value: p.from_tagline },
     { name: 'from_address', label: 'Address', type: 'textarea', value: p.from_address },
     { name: 'from_website', label: 'Website', value: p.from_website },
-    { name: 'from_email', label: 'Email', value: p.from_email },
-    { name: 'from_phone', label: 'Phone', value: p.from_phone },
+    { name: 'from_email', label: 'Email', type: 'email', value: p.from_email },
+    { name: 'from_phone', label: 'Phone (numbers only, shown as (123) 456-7890)', mask: 'phone',
+      value: phoneDigits(p.from_phone).length === 10 ? formatPhone(phoneDigits(p.from_phone)) : p.from_phone },
     { type: 'heading', label: 'General' },
-    { name: 'currency', label: 'Currency shown in the amount column (optional, e.g. CAD)', value: p.currency },
+    { name: 'currency', label: 'Currency shown in the amount column (e.g. CAD)', value: p.currency || 'CAD' },
+    { name: 'quebec_tax', label: 'Add TPS/TVQ for Quebec', type: 'checkbox', value: !!p.quebec_tax },
+    { type: 'note', label: 'Adds a TPS (5%) line and a TVQ (9.975%) line under the total of new invoices, and a grand total below them.' },
     { name: 'default_language', label: 'Default invoice language', type: 'select', value: p.default_language,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
     { type: 'heading', label: 'Texts (one set per invoice language)' },
     { type: 'tabs', value: p.default_language === 'fr' ? 'fr' : 'en', tabs: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
     ...textFields,
-  ] });
+  ], validate: v => {
+    const email = v.from_email.trim(), phone = v.from_phone.trim();
+    if (email && !EMAIL_RE.test(email)) return 'The email address is not valid (example: name@example.com).';
+    if (phone && (phone.match(/\d/g) || []).length !== 10) return 'The phone number needs 10 digits, e.g. (123) 456-7890.';
+    return null;
+  } });
   if (!r) return false;
   const texts = {};
   for (const lg of ['en', 'fr']) texts[lg] = Object.fromEntries(['comments', 'payment', 'contact', 'thanks'].map(k => [k, r[`${lg}_${k}`]]));
   try {
     invProfile = await api('/invoices/profile', { method: 'PUT', body: { ...Object.fromEntries(
-      ['from_name', 'from_tagline', 'from_address', 'from_website', 'from_email', 'from_phone', 'currency', 'default_language'].map(k => [k, r[k]])), texts } });
+      ['from_name', 'from_tagline', 'from_address', 'from_website', 'from_email', 'from_phone', 'currency', 'default_language'].map(k => [k, r[k]])), quebec_tax: r.quebec_tax, texts } });
   } catch (e) { alert(e.message); return false; }
   renderInvoices();
   return true;
@@ -736,8 +790,11 @@ async function exportInvoice() {
   const what = one ? `${company.name} — ${one.name}` : `${company.name} — ${projects.map(p => p.name).join(', ')}`;
   const rateTxt = one ? ` × ${money(one.hourly_rate)}` : '';
 
+  const cur = invProfile.currency ? ' ' + invProfile.currency : '';
+  const tps = round2(totalAmount * 0.05), tvq = round2(totalAmount * 0.09975);
+  const taxTxt = invProfile.quebec_tax ? `\nTPS 5%: ${money(tps)}\nTVQ 9.975%: ${money(tvq)}\nGrand total: ${money(round2(totalAmount + tps + tvq))}${cur}` : '';
   const r = await formDialog({ title: 'Export as invoice', ok: 'Create invoice', wide: true, fields: [
-    { type: 'preview', compute: () => `Invoice ${invNumbering.next_number}\n${what}\n${byKey.size} lines · ${list.length} entries · ${totalHours.toFixed(2)} h${rateTxt} = ${money(totalAmount)}${invProfile.currency ? ' ' + invProfile.currency : ''}\n\nBill to:\n${to}` },
+    { type: 'preview', compute: () => `Invoice ${invNumbering.next_number}\n${what}\n${byKey.size} lines · ${list.length} entries · ${totalHours.toFixed(2)} h${rateTxt} = ${money(totalAmount)}${cur}${taxTxt}\n\nBill to:\n${to}` },
     { name: 'invoice_date', label: 'Invoice date', type: 'date', value: todayISO(), required: true },
     { name: 'language', label: 'Language', type: 'select', value: lang,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },

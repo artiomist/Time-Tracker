@@ -11,6 +11,9 @@ snapshot = {
   "texts": {"comments", "payment", "contact", "thanks"},
   "lines": [{"date", "description", "hours", "rate", "total"}],
   "total_hours": 2.0, "total_amount": 60.0,
+  # optional (invoices made with "Add TPS/TVQ for Quebec" on; absent = no tax lines):
+  "taxes": [{"label": "TPS", "rate": 5.0, "amount": 3.0}, {"label": "TVQ", "rate": 9.975, "amount": 5.99}],
+  "grand_total": 68.99,
 }
 """
 import math
@@ -22,10 +25,10 @@ from xml.sax.saxutils import escape
 LABELS = {
     "en": {"invoice": "INVOICE", "date": "DATE:", "number": "INVOICE #", "bill_to": "Bill to:",
            "comments": "Comments:", "c_date": "DATE", "c_desc": "DESCRIPTION", "c_hours": "HOURS",
-           "c_rate": "RATE / HOUR", "c_amount": "AMOUNT", "total": "TOTAL", "page": "Page"},
+           "c_rate": "RATE / HOUR", "c_amount": "AMOUNT", "total": "TOTAL", "grand": "GRAND TOTAL", "page": "Page"},
     "fr": {"invoice": "FACTURE", "date": "DATE :", "number": "FACTURE n°", "bill_to": "Facturer à :",
            "comments": "Commentaires :", "c_date": "DATE", "c_desc": "DESCRIPTION", "c_hours": "HEURES",
-           "c_rate": "PRIX / HEURE", "c_amount": "PRIX", "total": "TOTAL", "page": "Page"},
+           "c_rate": "PRIX / HEURE", "c_amount": "PRIX", "total": "TOTAL", "grand": "TOTAL GÉNÉRAL", "page": "Page"},
 }
 LANGUAGES = tuple(LABELS)
 
@@ -60,6 +63,14 @@ def issuer_lines(snap):
 def client_lines(snap):
     t = snap["to"]
     return lines_of(t.get("person")) + lines_of(t.get("company")) + lines_of(t.get("address"))
+
+
+def pct(rate, lang):
+    """5.0 -> '5 %' / '5%', 9.975 -> '9,975 %' (fr) / '9.975%' (en)."""
+    s = f"{rate:.3f}".rstrip("0").rstrip(".")
+    if lang == "fr":
+        return s.replace(".", ",") + "\u00a0%"
+    return s + "%"
 
 
 def footer_blocks(snap):
@@ -161,6 +172,33 @@ def build_xlsx(snap, path):
         if col >= 3:
             c.alignment = Alignment(horizontal="right")
     row = tr + 2
+
+    # Optional taxes (Quebec TPS / TVQ), straight under the total: rate in column D, amount = ROUND(total * rate, 2)
+    taxes = snap.get("taxes") or []
+    if taxes:
+        tax_rows = []
+        for i, t in enumerate(taxes):
+            r = tr + 1 + i
+            tax_rows.append(r)
+            ws.cell(row=r, column=2, value=t["label"]).alignment = Alignment(horizontal="right")
+            rate = ws.cell(row=r, column=4, value=round(t["rate"] / 100, 6))
+            rate.number_format = "0%" if abs(t["rate"] - round(t["rate"])) < 1e-9 else "0.000%"
+            ws.cell(row=r, column=5, value=f"=ROUND(E{tr}*D{r},2)").number_format = "#,##0.00"
+            for col in range(1, 6):
+                c = ws.cell(row=r, column=col)
+                c.font = f_norm
+                if col >= 3:
+                    c.alignment = Alignment(horizontal="right")
+        gr = tr + 1 + len(taxes)
+        ws.cell(row=gr, column=2, value=lb["grand"]).alignment = Alignment(horizontal="right")
+        ws.cell(row=gr, column=5, value=f"=E{tr}+" + "+".join(f"E{r}" for r in tax_rows)).number_format = "#,##0.00"
+        for col in range(1, 6):
+            c = ws.cell(row=gr, column=col)
+            c.font, c.fill = f_bold, fill_total
+            c.border = Border(top=Side(style="medium", color="2F6FED"))
+            if col >= 3:
+                c.alignment = Alignment(horizontal="right")
+        row = gr + 2
 
     # Footer texts
     for block in footer_blocks(snap):
@@ -268,16 +306,29 @@ def build_pdf(snap, path):
                      Paragraph(num(ln["rate"], lang), st_r), Paragraph(num(ln["total"], lang), st_r)])
     data.append([Paragraph("", st), Paragraph(lb["total"], st_rb), Paragraph(num(snap["total_hours"], lang), st_rb),
                  Paragraph("", st), Paragraph(num(snap["total_amount"], lang), st_rb)])
+    total_idx = len(data) - 1  # the TOTAL row
+    taxes = snap.get("taxes") or []
+    for t in taxes:  # Quebec TPS / TVQ, straight under the total
+        data.append([Paragraph("", st), Paragraph(escape(t["label"]), st_r), Paragraph("", st),
+                     Paragraph(escape(pct(t["rate"], lang)), st_r), Paragraph(num(t["amount"], lang), st_r)])
+    if taxes:
+        data.append([Paragraph("", st), Paragraph(escape(lb["grand"]), st_rb), Paragraph("", st),
+                     Paragraph("", st), Paragraph(num(snap["grand_total"], lang), st_rb)])
     n = len(data)
+    last = n - 1
     table = Table(data, colWidths=[0.95 * inch, 2.6 * inch, 0.95 * inch, 1.3 * inch, 1.2 * inch], repeatRows=1)
-    table.setStyle(TableStyle([
+    style = [
         ("BACKGROUND", (0, 0), (-1, 0), accent),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LINEBELOW", (0, 1), (-1, n - 3), 0.4, colors.HexColor("#BBBBBB")),
-        ("LINEABOVE", (0, n - 1), (-1, n - 1), 1.2, accent),
-        ("BACKGROUND", (0, n - 1), (-1, n - 1), colors.HexColor("#EEF2FB")),
+        ("LINEBELOW", (0, 1), (-1, total_idx - 2), 0.4, colors.HexColor("#BBBBBB")),
+        ("LINEABOVE", (0, total_idx), (-1, total_idx), 1.2, accent),
+        ("BACKGROUND", (0, total_idx), (-1, total_idx), colors.HexColor("#EEF2FB")),
         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-    ]))
+    ]
+    if taxes:
+        style += [("LINEABOVE", (0, last), (-1, last), 1.2, accent),
+                  ("BACKGROUND", (0, last), (-1, last), colors.HexColor("#EEF2FB"))]
+    table.setStyle(TableStyle(style))
     story += [table, Spacer(1, 18)]
     for block in footer_blocks(snap):
         story += [para(block), Spacer(1, 8)]

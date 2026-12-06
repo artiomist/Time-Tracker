@@ -8,6 +8,8 @@ Small self-hosted time tracker for client projects. FastAPI + SQLite + vanilla J
 start.bat             # Windows, same stages and messages
 ./start.sh --check    # run every setup step, then stop without starting the app
 ```
+On Windows the first start also creates `Time Tracker.lnk` with the app icon; copy it to the Desktop or pin it to the taskbar.
+
 First start creates `runtime/venv` and installs the dependencies. Options (both launchers): `--check`, `--no-browser`, `--reset-venv`, `--no-update`, `KEY=VALUE`. On Windows write the pair in quotes in PowerShell: `.\start.bat "TT_PORT=9000"`. Python 3.10+ is required (`winget install Python.Python.3.12` on Windows).
 
 ## Install from GitHub in one line
@@ -39,13 +41,14 @@ On every start the launcher looks at `VERSION.md` on the repository's default br
 - **Search box** (Tracker, filter row): type to narrow the list by date, company, project, comment or time; totals and *Export as invoice* follow what is visible. **Group by date** (checkbox, remembered) groups each day's entries per project with a summary row; off shows the plain list.
 - When a day has two or more entries for the same project, a greyed summary row above them shows the summed actual and rounded time and the comments joined. It is only a display grouping: totals, CSV and the database are unchanged.
 - **Reset filters** (orange) clears every filter and only shows while one is on. The Invoices tab has the same *Reset filter* button when its status filter is not *All invoices*.
+- With a project selected, a notice tells you when some of the shown entries are already invoiced and will not be part of a new invoice.
 - Tick **Inv.** by hand for an entry you invoiced elsewhere; entries exported by the app are locked to their invoice. **Paid** records that the client paid.
 
 ## Invoices
-1. **Invoices > Invoice settings**: your name, address, website, email, currency and the texts printed on the invoice (in English and in French). **Invoices > Invoice Numbering** (or the first export) asks for prefix, digits and the first number.
+1. **Invoices > Invoice settings**: your name, address, website, email, phone (digits only, shown as `(123) 456-7890`), currency (CAD by default), **Add TPS/TVQ for Quebec** (off by default; adds TPS 5% and TVQ 9.975% lines under the total and a grand total) and the texts printed on the invoice (in English and in French). **Invoices > Invoice Numbering** (or the first export) asks for prefix, digits and the first number.
 2. **Companies & Projects > edit company**: contact person, address and invoice language of the client. A project may override contact and address. The project needs an hourly rate.
 3. **Tracker**: filter on one company and one project (and dates if you like). **Export as invoice (N)** takes the visible entries that are not invoiced yet, one line per date with the rounded time, and creates the Excel and/or PDF in `data/invoices/`. If the visible entries span several companies or projects, a popup asks you to select just one. Turn on **Settings > Invoice several projects at once** to let one invoice cover several projects of one company (one line per date and project, each at its own rate).
-4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused. After the first setup the **Invoice Numbering** dialog is locked to keep the numbering consistent; untick *Locked* (and confirm) to change it. A new format is refused if it would produce a number an existing invoice already has.
+4. **Invoices** tab: the **Excel** / **PDF** links show the file in Finder / Explorer (a missing file is created first; an existing one is never replaced, so your edits to the Excel file are safe), tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused. After the first setup the **Invoice Numbering** dialog is locked to keep the numbering consistent; untick *Locked* (and confirm) to change it. A new format is refused if it would produce a number an existing invoice already has.
 PDF text uses a system Unicode font when one is found (Arial, DejaVu...), otherwise Helvetica, which covers French and other Western European names.
 - **Export CSV** writes the filtered entries to `data/exports/` and reveals the file in Finder.
 

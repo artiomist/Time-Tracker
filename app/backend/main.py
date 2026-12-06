@@ -305,6 +305,7 @@ class ProfileIn(BaseModel):
     from_email: str = ""
     from_phone: str = ""
     currency: str = ""
+    quebec_tax: bool = False  # add TPS / TVQ lines to new invoices
     default_language: str = "en"
     texts: dict = {}
 
@@ -602,12 +603,14 @@ def delete_entry(entry_id: int):
 
 
 def reveal(path):
-    """Show a file in Finder / Explorer (no-op elsewhere)."""
+    """Show a file in Finder / Explorer (Linux: open its folder; no-op elsewhere)."""
     try:
         if sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(path)])
         elif sys.platform == "win32":
             subprocess.Popen(["explorer", f"/select,{path}"])
+        elif sys.platform.startswith("linux"):
+            subprocess.Popen(["xdg-open", str(Path(path).parent)])
     except OSError:
         pass
 
@@ -694,11 +697,31 @@ def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = Non
 # ---------------------------------------------------------------- invoices
 TEXT_KEYS = ("comments", "payment", "contact", "thanks")
 PROFILE_KEYS = ("from_name", "from_tagline", "from_address", "from_website", "from_email", "from_phone", "currency")
+DEFAULT_CURRENCY = "CAD"
+TPS_RATE, TVQ_RATE = Decimal("0.05"), Decimal("0.09975")  # Quebec: GST (TPS) 5 %, QST (TVQ) 9.975 %, both on the subtotal
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
+
+
+def clean_phone(raw):
+    """Digits only, formatted (123) 456-7890. '' stays ''. A leading country code 1 is dropped.
+    Letters or other characters are refused; spaces, ( ) - . , + are ignored."""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    if re.search(r"[^\d\s().,+\-]", raw):
+        raise HTTPException(422, "Phone: only numbers are allowed (no letters).")
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) == 11 and digits[0] == "1":
+        digits = digits[1:]
+    if len(digits) != 10:
+        raise HTTPException(422, "Phone must have 10 digits, e.g. (123) 456-7890.")
+    return f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
 
 
 def load_profile(conn):
     """Issuer details + per-language texts, with every key present."""
     p = {k: "" for k in PROFILE_KEYS}
+    p["quebec_tax"] = False
     p["default_language"] = "en"
     p["texts"] = {lg: {k: "" for k in TEXT_KEYS} for lg in invoice_mod.LANGUAGES}
     try:
@@ -708,6 +731,8 @@ def load_profile(conn):
     for k in (*PROFILE_KEYS, "default_language"):
         if isinstance(stored.get(k), str):
             p[k] = stored[k]
+    p["quebec_tax"] = stored.get("quebec_tax") is True
+    p["currency"] = p["currency"].strip() or DEFAULT_CURRENCY
     for lg in invoice_mod.LANGUAGES:
         for k in TEXT_KEYS:
             v = (stored.get("texts") or {}).get(lg, {}).get(k)
@@ -784,6 +809,11 @@ def put_profile(body: ProfileIn):
     if body.default_language not in invoice_mod.LANGUAGES:
         raise HTTPException(422, "default_language must be 'en' or 'fr'")
     data = {k: (getattr(body, k) or "").strip() for k in PROFILE_KEYS}
+    if data["from_email"] and not EMAIL_RE.match(data["from_email"]):
+        raise HTTPException(422, "Email is not valid, e.g. name@example.com.")
+    data["from_phone"] = clean_phone(data["from_phone"])
+    data["currency"] = data["currency"].upper() or DEFAULT_CURRENCY
+    data["quebec_tax"] = bool(body.quebec_tax)
     data["default_language"] = body.default_language
     data["texts"] = {lg: {k: str((body.texts.get(lg) or {}).get(k, "")).strip() for k in TEXT_KEYS}
                      for lg in invoice_mod.LANGUAGES}
@@ -924,10 +954,17 @@ def create_invoice(body: InvoiceIn):
                 "projects": [projects[i]["name"] for i in project_ids],
                 "total_hours": round(total_minutes / 60, 2), "total_amount": total_amount,
             }
+            grand_total = total_amount
+            if profile["quebec_tax"]:  # TPS and TVQ are both computed on the subtotal, each rounded to the cent
+                sub = Decimal(str(total_amount))
+                taxes = [{"label": lb, "rate": float(rate * 100), "amount": money2(sub * rate)}
+                         for lb, rate in (("TPS", TPS_RATE), ("TVQ", TVQ_RATE))]
+                grand_total = money2(sub + sum(Decimal(str(t["amount"])) for t in taxes))
+                snap["taxes"], snap["grand_total"] = taxes, grand_total
             cur = c.execute(
                 "INSERT INTO invoices(seq,number,company_id,project_id,language,invoice_date,invoiced_on,"
                 "total_minutes,total_amount,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (seq, number, comp["id"], proj["id"], lang, inv_date, today_iso(), total_minutes, total_amount,
+                (seq, number, comp["id"], proj["id"], lang, inv_date, today_iso(), total_minutes, grand_total,
                  json.dumps(snap, ensure_ascii=False)))
             iid = cur.lastrowid
             c.executemany("UPDATE entries SET invoiced=1, invoiced_on=?, invoice_id=? WHERE id=?",
@@ -965,6 +1002,28 @@ def invoice_file(iid: int, fmt: str):
     media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if fmt == "xlsx"
              else "application/pdf")
     return FileResponse(path, media_type=media, filename=path.name)
+
+
+@app.post("/api/invoices/{iid}/file/{fmt}/open")
+def open_invoice_file(iid: int, fmt: str):
+    """Show the invoice file in Finder / Explorer. A missing file is created first; an existing one is never
+    replaced, because the user may have edited it (the Excel file in particular)."""
+    if fmt not in ("xlsx", "pdf"):
+        raise HTTPException(404, "Unknown format")
+    with db.db_conn() as c:
+        r = c.execute("SELECT snapshot FROM invoices WHERE id=?", (iid,)).fetchone()
+    if not r:
+        raise HTTPException(404, "Invoice not found")
+    snap = json.loads(r["snapshot"])
+    path = invoice_file_path(snap, fmt)
+    created = not path.is_file()
+    if created:
+        try:
+            path = render_invoice(snap, fmt)
+        except Exception as e:
+            raise HTTPException(500, f"Could not create the file: {e}")
+    reveal(path)
+    return {"path": str(path), "name": path.name, "created": created}
 
 
 @app.patch("/api/invoices/{iid}")

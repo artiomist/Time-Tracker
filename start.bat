@@ -256,6 +256,19 @@ if defined TT_DB_PATH (
 )
 call :ok "Invoices are saved in: !ROOT_DIR!\data\invoices"
 
+REM A .bat file cannot carry an icon, a shortcut can: create "Time Tracker.lnk" once (copy it to the Desktop or pin it).
+set "TT_LNK=!ROOT_DIR!\Time Tracker.lnk"
+if not exist "!TT_LNK!" (
+  set "TT_BAT=!ROOT_DIR!\start.bat"
+  set "TT_ICO=!ROOT_DIR!\app\frontend\static\icons\app.ico"
+  powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:TT_LNK); $s.TargetPath=$env:TT_BAT; $s.WorkingDirectory=$env:ROOT_DIR; $s.IconLocation=$env:TT_ICO; $s.Description='Time Tracker'; $s.Save()" >nul 2>&1
+  if exist "!TT_LNK!" (
+    call :ok "Shortcut with the app icon created: Time Tracker.lnk (copy it to the Desktop or pin it to the taskbar)."
+  ) else (
+    call :warn "Could not create the shortcut with the app icon (not important)."
+  )
+)
+
 REM GitHub update: the repository comes from TT_GITHUB_REPO, the git origin remote, or Settings.
 REM updater.py prints human lines plus a final RESULT:code line (it never stops the launcher).
 call :say "  GitHub update check..."

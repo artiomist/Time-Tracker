@@ -105,7 +105,7 @@ dialog { max-height: 92vh; overflow: auto; }
 .inv-paid input[type=date] { padding: 3px 6px; }
 .company-bill { margin: -4px 0 8px; font-size: 12px; white-space: pre-line; }
 .upd-status { margin: 4px 0 10px; }
-td.files a { margin-right: 6px; }
+td.files a, td.files .link { margin-right: 6px; }
 
 .panel { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 14px 14px 4px; margin-bottom: 16px; }
 .panel-title { margin: 0 0 6px 2px; font-size: 13px; color: var(--muted); border: 0; padding: 0; }
