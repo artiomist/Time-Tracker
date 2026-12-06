@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+- New **Settings** popup (gear icon, top bar, right). It now holds **Rounding** and **Stop on sleep** (both moved out of the top bar) and a new **Time format** preference: 24-hour (default) or AM/PM.
+- Time format applies to the Start/End columns and to the time fields of the Add/Edit entry dialog. Those fields are now text fields (`HH:MM`, or `h:mm AM/PM` in AM/PM mode) instead of the browser's native time input, which always followed the OS locale and showed AM/PM. Stored times are unchanged (24h). The setting is stored as `time_format` (`24h`/`12h`); `GET/PUT /api/settings` carry it.
+- The entries table groups by date: within each day, entries of the same project are kept together, and when there are two or more they are preceded by a greyed summary row (entry count, actual and rounded time summed, "what was done" joined with " · ", repeated comments listed once). Display only: the entries, the totals above the table, the CSV export and `invoice_view` are unchanged.
+
 ## 0.4.0
 - The top bar shows the app icon and the version number next to the title (`GET /api/settings` now also returns `version`, read from `VERSION.md`).
 - New **Stop on sleep** checkbox in the top bar. It is **off by default**: until it is ticked, a sleeping computer no longer ends the running timer (the idle check is separate and unchanged). Stored as the `stop_on_sleep` setting; `GET/PUT /api/settings` carry `stop_on_sleep`, and `PUT` now accepts either field on its own.

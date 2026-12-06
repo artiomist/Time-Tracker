@@ -15,12 +15,33 @@ const ICONS = {
   edit: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
   trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
   play: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="7 4 20 12 7 20"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
 };
-function iconBtn(name, label, cls, onclick) {
+function iconEl(name) {
   const ico = document.createElement('span');
   ico.className = 'ico';
   ico.innerHTML = ICONS[name];
-  return h('button', { class: ('icon-btn ' + cls).trim(), title: label, 'aria-label': label, onclick }, ico);
+  return ico;
+}
+function iconBtn(name, label, cls, onclick) {
+  return h('button', { class: ('icon-btn ' + cls).trim(), title: label, 'aria-label': label, onclick }, iconEl(name));
+}
+
+// Times travel as "HH:MM" (24h) between page and server; `settings.time_format` only changes how they are shown and typed.
+function fmtTime(t) {
+  if (!t) return '';
+  const [hh, mm] = t.split(':');
+  if (settings.time_format === '12h') return `${(+hh) % 12 || 12}:${mm} ${+hh < 12 ? 'AM' : 'PM'}`;
+  return `${pad(+hh)}:${mm}`;
+}
+function parseTimeInput(str) {  // "14:30", "2:30 pm", "2:30PM" -> "14:30"; null when invalid
+  const m = /^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])?\s*$/.exec(str);
+  if (!m) return null;
+  let hh = +m[1]; const mm = +m[2], ap = m[3] && m[3].toLowerCase();
+  if (mm > 59) return null;
+  if (ap) { if (hh < 1 || hh > 12) return null; hh = hh % 12 + (ap === 'pm' ? 12 : 0); }
+  else if (hh > 23) return null;
+  return `${pad(hh)}:${pad(mm)}`;
 }
 
 function h(tag, props = {}, ...kids) {
@@ -72,6 +93,12 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false }
           ? f.groups.map(g => h('optgroup', { label: g.label }, g.options.map(opt)))
           : (f.options || []).map(opt));
         inp.value = f.value ?? '';
+      } else if (f.type === 'time') {  // text field so the 24h / AM-PM preference is respected (native time inputs follow the OS locale)
+        const is12 = settings.time_format === '12h';
+        inp = h('input', { type: 'text', value: fmtTime(f.value), required: f.required, autocomplete: 'off',
+          placeholder: is12 ? 'h:mm AM' : 'HH:MM', title: is12 ? 'h:mm AM/PM' : 'HH:MM (24-hour)',
+          pattern: is12 ? null : '([01]?\\d|2[0-3]):[0-5]\\d' });
+        inp.addEventListener('input', () => inp.setCustomValidity(''));
       } else if (f.type === 'textarea') {
         inp = h('textarea', { rows: 3 }, f.value || '');
       } else {
@@ -81,7 +108,18 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false }
       return h('label', { class: 'field' }, h('span', {}, f.label), inp);
     });
     const form = h('form', {
-      onsubmit: ev => { ev.preventDefault(); const out = {}; for (const f of fields) out[f.name] = inputs[f.name].value; finish(out); },
+      onsubmit: ev => {
+        ev.preventDefault();
+        const out = {};
+        for (const f of fields) {
+          const i = inputs[f.name];
+          if (f.type !== 'time') { out[f.name] = i.value; continue; }
+          const t = parseTimeInput(i.value);
+          if (!t) { i.setCustomValidity('Invalid time'); i.reportValidity(); return; }
+          out[f.name] = t;
+        }
+        finish(out);
+      },
     },
       h('h3', {}, title),
       message ? h('p', { class: 'muted' }, message) : null,
@@ -102,6 +140,7 @@ let tree = [];            // companies with projects (including archived)
 let running = null;       // running entry or null
 let autoStopped = null;   // {message} when the server stopped the timer by itself (sleep / idle)
 let entries = [];
+let settings = { rounding: 'up', stop_on_sleep: false, time_format: '24h', version: '' };
 let resumable = null;    // {id, until} the last entry can be resumed until `until` (performance.now() scale)
 let tickBase = 0, tickAt = 0;
 
@@ -151,14 +190,14 @@ function renderTimer() {
     sel.disabled = true;
     $('#timerComment').value = running.comment;
     btn.textContent = 'Stop'; btn.classList.add('stop'); btn.classList.remove('primary');
-    info.textContent = `Started ${running.date} at ${running.start_time.slice(0, 5)}`;
+    info.textContent = `Started ${running.date} at ${fmtTime(running.start_time)}`;
     $('#clock').classList.add('running');
   } else {
     fillProjectSelect(sel, lsGet('tt.lastProject'));
     sel.disabled = false;
     $('#timerComment').value = '';
     btn.textContent = 'Start'; btn.classList.remove('stop'); btn.classList.add('primary');
-    info.textContent = autoStopped ? autoStopped.message : '';
+    info.textContent = autoStopped ? autoStopped.message.replace(/\b\d{2}:\d{2}\b/, fmtTime) : '';
     $('#clock').classList.remove('running');
     $('#clock').textContent = '00:00:00';
     document.title = 'Time Tracker';
@@ -242,12 +281,16 @@ function renderEntries() {
     hasRate ? h('span', {}, 'Amount: ', h('b', {}, money(amount))) : null);
 
   $('#emptyMsg').hidden = entries.length > 0;
-  $('#entriesBody').replaceChildren(...entries.map(e => h('tr', { class: e.end_time ? '' : 'running' },
+  $('#entriesBody').replaceChildren(...groupRows(entries));
+}
+
+function entryRow(e) {
+  return h('tr', { class: e.end_time ? '' : 'running' },
     h('td', {}, e.date),
     h('td', {}, e.company_name),
     h('td', {}, e.project_name),
-    h('td', {}, e.start_time.slice(0, 5)),
-    h('td', {}, e.end_time ? e.end_time.slice(0, 5) : 'running…'),
+    h('td', {}, fmtTime(e.start_time)),
+    h('td', {}, e.end_time ? fmtTime(e.end_time) : 'running…'),
     h('td', { class: 'num' }, e.end_time ? hm(e.duration_seconds / 60) : ''),
     h('td', { class: 'num strong' }, e.end_time ? hm(e.rounded_minutes) : ''),
     h('td', { class: 'comment' }, e.comment),
@@ -256,7 +299,43 @@ function renderEntries() {
     h('td', { class: 'actions' },
       resumable && resumable.id === e.id ? iconBtn('play', 'Resume this entry', 'resume', () => resumeEntry(e)) : null,
       iconBtn('edit', 'Edit', '', () => entryDialog(e)),
-      iconBtn('trash', 'Delete', 'danger', () => deleteEntry(e))))));
+      iconBtn('trash', 'Delete', 'danger', () => deleteEntry(e))));
+}
+
+// Visual grouping only: per day, entries of the same project are kept together and, when there are
+// two or more, preceded by a greyed summary row. The data, totals and CSV export are not affected.
+function groupRows(list) {
+  const days = new Map();  // list is already ordered newest first, so Map order = date desc, then latest project first
+  for (const e of list) {
+    if (!days.has(e.date)) days.set(e.date, new Map());
+    const projects = days.get(e.date);
+    if (!projects.has(e.project_id)) projects.set(e.project_id, []);
+    projects.get(e.project_id).push(e);
+  }
+  const rows = [];
+  for (const projects of days.values()) {
+    for (const g of projects.values()) {
+      if (g.length > 1) rows.push(summaryRow(g));
+      rows.push(...g.map(entryRow));
+    }
+  }
+  return rows;
+}
+
+function summaryRow(g) {  // g: entries of one day and project, newest first
+  const done = g.filter(e => e.end_time);
+  const actual = done.reduce((s, e) => s + e.duration_seconds, 0) / 60;
+  const rounded = done.reduce((s, e) => s + e.rounded_minutes, 0);
+  const what = [...new Set([...g].reverse().map(e => e.comment.trim()).filter(Boolean))].join(' · ');
+  return h('tr', { class: 'group' },
+    h('td', {}, g[0].date),
+    h('td', {}, g[0].company_name),
+    h('td', {}, g[0].project_name),
+    h('td', { colspan: 2 }, `${g.length} entries`),
+    h('td', { class: 'num' }, done.length ? hm(actual) : ''),
+    h('td', { class: 'num strong' }, done.length ? hm(rounded) : ''),
+    h('td', { class: 'comment' }, what),
+    h('td', {}), h('td', {}));
 }
 
 async function entryDialog(e) {
@@ -361,6 +440,33 @@ async function editProject(p) {
   if (r) patch('/projects/' + p.id, { name: r.name, hourly_rate: r.rate === '' ? null : parseFloat(r.rate) });
 }
 
+// ------------------------------------------------------------ settings
+function settingsDialog() {
+  const dlg = $('#dlg');
+  const revert = () => { rounding.value = settings.rounding; sleep.checked = settings.stop_on_sleep; fmt.value = settings.time_format; };
+  const apply = (patch, after) => async () => {
+    try {
+      Object.assign(settings, await api('/settings', { method: 'PUT', body: patch() }));
+      if (after) await after();
+    } catch (e) { revert(); alert(e.message); }
+  };
+  const rounding = h('select', { onchange: apply(() => ({ rounding: rounding.value }), loadEntries) },
+    h('option', { value: 'up' }, 'Up to next 15 min'), h('option', { value: 'nearest' }, 'Nearest 15 min'));
+  const fmt = h('select', { onchange: apply(() => ({ time_format: fmt.value }), async () => renderEntries()) },
+    h('option', { value: '24h' }, '24-hour (14:30)'), h('option', { value: '12h' }, 'AM/PM (2:30 PM)'));
+  const sleep = h('input', { type: 'checkbox', onchange: apply(() => ({ stop_on_sleep: sleep.checked })) });
+  revert();
+  dlg.onclose = null;
+  dlg.replaceChildren(h('div', {},
+    h('h3', {}, 'Settings'),
+    h('label', { class: 'field' }, h('span', {}, 'Rounding (re-rounds entries not yet invoiced)'), rounding),
+    h('label', { class: 'field' }, h('span', {}, 'Time format'), fmt),
+    h('label', { class: 'check' }, sleep, 'Stop on sleep'),
+    h('p', { class: 'muted hint' }, 'End the running timer at the moment the computer goes to sleep. Off by default.'),
+    h('div', { class: 'dlg-actions' }, h('button', { type: 'button', class: 'btn primary', onclick: () => dlg.close() }, 'Close'))));
+  dlg.showModal();
+}
+
 // ------------------------------------------------------------ wiring
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
@@ -377,15 +483,8 @@ $('#exportBtn').addEventListener('click', exportCsv);
 $('#fCompany').addEventListener('change', () => { $('#fProject').value = ''; renderFilterSelects(); loadEntries(); });
 ['fProject', 'fFrom', 'fTo', 'fInvoiced'].forEach(id => $('#' + id).addEventListener('change', loadEntries));
 $('#showArchived').addEventListener('change', renderSetup);
-$('#rounding').addEventListener('change', () => act(async () => {
-  await api('/settings', { method: 'PUT', body: { rounding: $('#rounding').value } });
-  await loadEntries();
-}));
-$('#stopOnSleep').addEventListener('change', async ev => {
-  const box = ev.target;
-  try { await api('/settings', { method: 'PUT', body: { stop_on_sleep: box.checked } }); }
-  catch (e) { box.checked = !box.checked; alert(e.message); }
-});
+$('#settingsBtn').replaceChildren(iconEl('gear'));
+$('#settingsBtn').addEventListener('click', settingsDialog);
 $('#addCompanyForm').addEventListener('submit', ev => {
   ev.preventDefault();
   const name = $('#newCompany').value.trim();
@@ -396,8 +495,7 @@ $('#addCompanyForm').addEventListener('submit', ev => {
 (async function init() {
   await act(async () => {
     const [, , s] = await Promise.all([loadTree(), loadState(), api('/settings')]);
-    $('#rounding').value = s.rounding;
-    $('#stopOnSleep').checked = !!s.stop_on_sleep;
+    settings = s;
     $('#appVersion').textContent = 'v' + s.version;
     renderFilterSelects(); renderTimer(); renderSetup(); tick();
     await loadEntries();

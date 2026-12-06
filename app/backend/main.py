@@ -261,6 +261,7 @@ class EntryPatch(BaseModel):
 class SettingsIn(BaseModel):
     rounding: Optional[str] = None
     stop_on_sleep: Optional[bool] = None
+    time_format: Optional[str] = None
 
 
 def clean_name(s):
@@ -513,6 +514,7 @@ def get_settings():
     with db.db_conn() as c:
         return {"rounding": get_setting(c, "rounding", "up"),
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
+                "time_format": get_setting(c, "time_format", "24h"),
                 "version": VERSION}
 
 
@@ -520,7 +522,11 @@ def get_settings():
 def put_settings(body: SettingsIn):
     if body.rounding is not None and body.rounding not in ("up", "nearest"):
         raise HTTPException(422, "rounding must be 'up' or 'nearest'")
+    if body.time_format is not None and body.time_format not in ("24h", "12h"):
+        raise HTTPException(422, "time_format must be '24h' or '12h'")
     with db.db_conn() as c:
+        if body.time_format is not None:
+            set_setting(c, "time_format", body.time_format)
         if body.stop_on_sleep is not None:
             set_setting(c, "stop_on_sleep", "1" if body.stop_on_sleep else "0")
         if body.rounding is not None:
@@ -531,7 +537,8 @@ def put_settings(body: SettingsIn):
                 c.execute("UPDATE entries SET rounded_minutes=? WHERE id=?",
                           (round_minutes(r["duration_seconds"], body.rounding), r["id"]))
         return {"rounding": get_setting(c, "rounding", "up"),
-                "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1"}
+                "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
+                "time_format": get_setting(c, "time_format", "24h")}
 
 
 @app.post("/api/export")
