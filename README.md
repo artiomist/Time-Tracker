@@ -4,7 +4,8 @@ Small self-hosted time tracker for client projects. FastAPI + SQLite + vanilla J
 
 ## Run
 ```
-./start.sh            # http://127.0.0.1:8432  (override with PORT=...)
+./start.sh            # http://127.0.0.1:8432  (override with TT_PORT=...)
+./start.sh --check    # run every setup step, then stop without starting the app
 ```
 First start creates `runtime/venv` and installs the dependencies.
 
@@ -26,7 +27,7 @@ SELECT * FROM invoice_view WHERE company_name = 'Acme' AND invoiced = 0 ORDER BY
 ```
 
 ## Launcher
-Command `./start.sh`, port 8432, icon `app/frontend/static/favicon.svg`.
+Command `./start.sh`, port 8432 (the launcher passes `AK_PORT` and `AK_LAUNCHER=1`), icon `app/frontend/static/favicon.svg`.
 
 Start/stop from the menu bar. All calls are plain JSON over HTTP:
 - `GET  /api/menu` -> `{"running": {...,"elapsed_seconds":N,"company_name","project_name"} | null, "projects": [{"id","label"}]}` (most recently used first)
