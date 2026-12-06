@@ -11,18 +11,17 @@ start.bat             # Windows, same stages and messages
 First start creates `runtime/venv` and installs the dependencies. Options (both launchers): `--check`, `--no-browser`, `--reset-venv`, `--no-update`, `KEY=VALUE`. On Windows write the pair in quotes in PowerShell: `.\start.bat "TT_PORT=9000"`. Python 3.10+ is required (`winget install Python.Python.3.12` on Windows).
 
 ## Install from GitHub in one line
-Replace `OWNER/REPO` with your repository (it must have `VERSION.md` in the root).
 ```
 # macOS / Linux, with git (recommended: updates then use git pull)
-git clone https://github.com/OWNER/REPO.git && cd REPO && ./start.sh
+git clone https://github.com/artiomist/Time-Tracker.git && cd Time-Tracker && ./start.sh
 
 # macOS / Linux, without git
-curl -L https://github.com/OWNER/REPO/archive/HEAD.tar.gz | tar xz && cd REPO-* && ./start.sh
+curl -L https://github.com/artiomist/Time-Tracker/archive/HEAD.tar.gz | tar xz && cd Time-Tracker-* && ./start.sh
 
 # Windows (PowerShell), with git
-git clone https://github.com/OWNER/REPO.git; cd REPO; .\start.bat
+git clone https://github.com/artiomist/Time-Tracker.git; cd Time-Tracker; .\start.bat
 ```
-Private repository: `gh repo clone OWNER/REPO` (GitHub CLI) or a clone URL with your token, and set `TT_GITHUB_TOKEN` for updates. `start.sh` creates the venv and installs the dependencies itself. When you first push, run `git update-index --chmod=+x start.sh` so the script stays executable.
+Private repository: `gh repo clone artiomist/Time-Tracker` (GitHub CLI) or a clone URL with your token, and set `TT_GITHUB_TOKEN` for updates. `start.sh` creates the venv and installs the dependencies itself. When you first push, run `git update-index --chmod=+x start.sh` so the script stays executable.
 
 This project: https://github.com/artiomist/Time-Tracker (also the default update source).
 
@@ -43,10 +42,10 @@ On every start the launcher looks at `VERSION.md` on the repository's default br
 - Tick **Inv.** by hand for an entry you invoiced elsewhere; entries exported by the app are locked to their invoice. **Paid** records that the client paid.
 
 ## Invoices
-1. **Invoices > Invoice settings**: your name, address, website, email, currency and the texts printed on the invoice (in English and in French). **Invoices > Numbering** (or the first export) asks for prefix, digits and the first number.
+1. **Invoices > Invoice settings**: your name, address, website, email, currency and the texts printed on the invoice (in English and in French). **Invoices > Invoice Numbering** (or the first export) asks for prefix, digits and the first number.
 2. **Companies & Projects > edit company**: contact person, address and invoice language of the client. A project may override contact and address. The project needs an hourly rate.
 3. **Tracker**: filter on one company and one project (and dates if you like). **Export as invoice (N)** takes the visible entries that are not invoiced yet, one line per date with the rounded time, and creates the Excel and/or PDF in `data/invoices/`. If the visible entries span several companies or projects, a popup asks you to select just one. Turn on **Settings > Invoice several projects at once** to let one invoice cover several projects of one company (one line per date and project, each at its own rate).
-4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused. After the first setup the **Numbering** dialog is locked to keep the numbering consistent; untick *Locked* (and confirm) to change it. A new format is refused if it would produce a number an existing invoice already has.
+4. **Invoices** tab: download again, tick **Paid** (edit the paid date), or delete an invoice to release its entries. Invoice numbers are unique, always go up and are never reused. After the first setup the **Invoice Numbering** dialog is locked to keep the numbering consistent; untick *Locked* (and confirm) to change it. A new format is refused if it would produce a number an existing invoice already has.
 PDF text uses a system Unicode font when one is found (Arial, DejaVu...), otherwise Helvetica, which covers French and other Western European names.
 - **Export CSV** writes the filtered entries to `data/exports/` and reveals the file in Finder.
 

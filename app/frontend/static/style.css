@@ -130,3 +130,16 @@ td.files a { margin-right: 6px; }
 .lock-note { margin: 8px 0 6px; }
 input:disabled, select:disabled, textarea:disabled { opacity: .6; cursor: not-allowed; }
 .gh-link { margin: 0 0 10px; font-size: 13px; }
+
+/* First-run setup guide: a floating orange popup (same orange as Reset filters) pointing at the next thing to do. */
+.guide { position: fixed; z-index: 30; width: 280px; max-width: calc(100vw - 16px); background: var(--warn); color: #fff;
+         padding: 12px 14px; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.28); font-weight: 600; }
+.guide[hidden] { display: none !important; }
+.guide::before { content: ""; position: absolute; left: var(--arrow-x, 24px); width: 14px; height: 14px; background: var(--warn);
+                 transform: translateX(-50%) rotate(45deg); }
+.guide.below::before { top: -7px; }
+.guide.above::before { bottom: -7px; }
+.guide-step { font-size: 11px; font-weight: 400; opacity: .9; margin-bottom: 2px; }
+.guide-text { font-size: 14px; line-height: 1.4; }
+.guide-skip { display: inline-block; margin-top: 8px; padding: 0; border: 0; background: none; color: #fff; font: inherit;
+              font-size: 12px; font-weight: 400; text-decoration: underline; cursor: pointer; opacity: .9; }

@@ -202,7 +202,7 @@ let running = null;       // running entry or null
 let autoStopped = null;   // {message} when the server stopped the timer by itself (sleep / idle)
 let entries = [];          // what the table shows (rawEntries narrowed by the quick search)
 let rawEntries = [];
-let settings = { rounding: 'up', stop_on_sleep: false, time_format: '24h', multi_project_invoice: false, version: '' };
+let settings = { rounding: 'up', stop_on_sleep: false, time_format: '24h', multi_project_invoice: false, onboarding_done: false, version: '' };
 let resumable = null;    // {id, until} the last entry can be resumed until `until` (performance.now() scale)
 let invoices = [];        // exported invoices (Invoices tab)
 let invNumbering = null;  // {configured, prefix, pad, next, next_number}
@@ -483,7 +483,7 @@ function renderSetup() {
   const showArchived = $('#showArchived').checked;
   const box = $('#companies');
   const list = tree.filter(c => showArchived || !c.archived);
-  if (!list.length) { box.replaceChildren(h('div', { class: 'muted empty' }, 'No companies yet. Add one above.')); return; }
+  if (!list.length) { box.replaceChildren(h('div', { class: 'muted empty' }, 'No companies yet. Add one above.')); guidePlace(); return; }
   box.replaceChildren(...list.map(c => {
     const nameIn = h('input', { placeholder: 'New project name' });
     const rateIn = h('input', { type: 'number', step: '0.01', min: '0', placeholder: 'Rate / h' });
@@ -510,6 +510,7 @@ function renderSetup() {
         act(async () => {
           await api('/projects', { method: 'POST', body: { company_id: c.id, name: nameIn.value, hourly_rate: rateIn.value === '' ? null : parseFloat(rateIn.value) } });
           await refreshTree();
+          guideNext('project');
         });
       } }, nameIn, rateIn, h('button', { class: 'btn', type: 'submit' }, 'Add project')));
   }));
@@ -634,7 +635,7 @@ async function numberingDialog(first) {
       } });
   }
   const r = await formDialog({
-    title: first ? 'Invoice numbering' : 'Numbering',
+    title: 'Invoice Numbering',
     message: first
       ? 'Choose how invoice numbers look. They count up by one from the number you give, and a number is never reused.'
       : 'Changes apply to the next invoice. Numbers already issued are not touched.',
@@ -837,6 +838,90 @@ function settingsDialog() {
   if (!updateInfo) runCheck(false);
 }
 
+// ------------------------------------------------------------ first-run setup guide
+// A floating orange popup that walks a new user through the setup, one step at a time. `target` gives the element it points at.
+const GUIDE_STEPS = {
+  profile: { tab: 'invoices', target: () => $('#invSettingsBtn'),
+    text: 'Please configure your company. Click \u201cInvoice settings\u201d.' },
+  numbering: { tab: 'invoices', target: () => $('#invNumberingBtn'),
+    text: 'Now configure a unique invoice numbering. Click \u201cInvoice Numbering\u201d.' },
+  company: { tab: 'setup', target: () => $('#newCompany'),
+    text: 'Next, configure a company and a project. Enter the new company name and click \u201cAdd company\u201d.' },
+  project: { tab: 'setup', target: () => guideProjectForm(),
+    text: 'Please configure the project name and rate, then click \u201cAdd project\u201d.' },
+  start: { tab: 'tracker', target: () => $('#timerBtn'),
+    text: 'All set! Press \u201cStart\u201d to use the app.' },
+};
+const GUIDE_ORDER = Object.keys(GUIDE_STEPS);
+let guideStep = null;
+let guideEl = null;
+
+// The \u201cAdd project\u201d form of the company that has no project yet (the one just created), else the first one.
+function guideProjectForm() {
+  const forms = [...document.querySelectorAll('#companies .add-proj')];
+  return (forms.find(f => !f.parentElement.querySelector('.proj-row')) || forms[0] || null)?.querySelector('input') || null;
+}
+
+function guidePlace() {
+  if (!guideStep || !guideEl) return;
+  const step = GUIDE_STEPS[guideStep], tabEl = $('#tab-' + step.tab);
+  const target = step.target();
+  // Hidden while a dialog covers the page, or while the target is not on screen.
+  if (!target || tabEl.hidden || $('#dlg').open || !target.offsetParent) { guideEl.hidden = true; return; }
+  guideEl.hidden = false;
+  const r = target.getBoundingClientRect(), w = guideEl.offsetWidth, ph = guideEl.offsetHeight, pad = 8;
+  const left = Math.max(pad, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - pad));
+  const below = r.bottom + ph + 14 < window.innerHeight || r.top - ph - 14 < 0;
+  guideEl.classList.toggle('below', below); guideEl.classList.toggle('above', !below);
+  guideEl.style.left = left + 'px';
+  guideEl.style.top = (below ? r.bottom + 12 : r.top - ph - 12) + 'px';
+  guideEl.style.setProperty('--arrow-x', Math.max(16, Math.min(r.left + r.width / 2 - left, w - 16)) + 'px');
+}
+
+function guideShow(name) {
+  guideStep = name;
+  const step = GUIDE_STEPS[name];
+  if (!guideEl) {
+    guideEl = h('div', { class: 'guide', role: 'status', hidden: true });
+    document.body.append(guideEl);
+    window.addEventListener('resize', guidePlace);
+    window.addEventListener('scroll', guidePlace, true);
+    setInterval(guidePlace, 300);  // follows layout changes, and returns after a dialog closes
+  }
+  guideEl.replaceChildren(
+    h('div', { class: 'guide-step' }, `Setup ${GUIDE_ORDER.indexOf(name) + 1} of ${GUIDE_ORDER.length}`),
+    h('div', { class: 'guide-text' }, step.text),
+    h('button', { type: 'button', class: 'guide-skip', onclick: guideFinish }, 'Skip the setup guide'));
+  if ($('#tab-' + step.tab).hidden) showTab(step.tab);
+  requestAnimationFrame(guidePlace);
+}
+
+// Move on only when `done` is the step we are waiting for.
+function guideNext(done) {
+  if (guideStep !== done) return;
+  const i = GUIDE_ORDER.indexOf(done);
+  if (i + 1 >= GUIDE_ORDER.length) guideFinish(); else guideShow(GUIDE_ORDER[i + 1]);
+}
+
+function guideFinish() {
+  guideStep = null;
+  if (guideEl) guideEl.hidden = true;
+  settings.onboarding_done = true;
+  api('/settings', { method: 'PUT', body: { onboarding_done: true } }).catch(() => {});
+}
+
+// Start on the first launch only. Databases that already hold entries or invoices count as set up.
+async function guideInit() {
+  if (settings.onboarding_done) return;
+  const [inv] = await Promise.all([api('/invoices'), loadInvoiceConfig()]);
+  if (inv.length || rawEntries.length || running) { guideFinish(); return; }
+  const hasProject = tree.some(c => !c.archived && c.projects.some(p => !p.archived));
+  guideShow(!invProfile.from_name ? 'profile'
+    : !invNumbering.configured ? 'numbering'
+    : !tree.some(c => !c.archived) ? 'company'
+    : !hasProject ? 'project' : 'start');
+}
+
 // ------------------------------------------------------------ wiring
 function showTab(name) {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
@@ -845,7 +930,7 @@ function showTab(name) {
 }
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
-$('#timerBtn').addEventListener('click', toggleTimer);
+$('#timerBtn').addEventListener('click', async () => { await toggleTimer(); if (running) guideNext('start'); });
 $('#timerComment').addEventListener('change', () => {
   if (running) act(() => api('/entries/' + running.id, { method: 'PATCH', body: { comment: $('#timerComment').value } }));
 });
@@ -861,8 +946,8 @@ $('#groupByDate').addEventListener('change', () => {
 });
 $('#invStatus').addEventListener('change', renderInvoices);
 $('#invReset').addEventListener('click', () => { $('#invStatus').value = ''; renderInvoices(); });
-$('#invNumberingBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await numberingDialog(!invNumbering.configured); }));
-$('#invSettingsBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await profileDialog(); }));
+$('#invNumberingBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await numberingDialog(!invNumbering.configured); guideNext('numbering'); }));
+$('#invSettingsBtn').addEventListener('click', () => act(async () => { await loadInvoiceConfig(); await profileDialog(); guideNext('profile'); }));
 $('#updBadge').addEventListener('click', settingsDialog);
 $('#fCompany').addEventListener('change', () => { $('#fProject').value = ''; renderFilterSelects(); loadEntries(); });
 ['fProject', 'fFrom', 'fTo', 'fInvoiced'].forEach(id => $('#' + id).addEventListener('change', loadEntries));
@@ -873,7 +958,7 @@ $('#addCompanyForm').addEventListener('submit', ev => {
   ev.preventDefault();
   const name = $('#newCompany').value.trim();
   if (!name) return;
-  act(async () => { await api('/companies', { method: 'POST', body: { name } }); $('#newCompany').value = ''; await refreshTree(); });
+  act(async () => { await api('/companies', { method: 'POST', body: { name } }); $('#newCompany').value = ''; await refreshTree(); guideNext('company'); });
 });
 
 (async function init() {
@@ -883,6 +968,7 @@ $('#addCompanyForm').addEventListener('submit', ev => {
     $('#appVersion').textContent = 'v' + s.version;
     renderFilterSelects(); renderTimer(); renderSetup(); tick();
     await loadEntries();
+    await guideInit();
   });
   setInterval(tick, 1000);
   setInterval(resync, 30000);

@@ -294,6 +294,7 @@ class SettingsIn(BaseModel):
     time_format: Optional[str] = None
     multi_project_invoice: Optional[bool] = None  # one invoice may cover several projects of one company
     github_repo: Optional[str] = None  # "owner/repo" or a GitHub URL; '' clears it
+    onboarding_done: Optional[bool] = None  # first-run setup guide finished or skipped
 
 
 class ProfileIn(BaseModel):
@@ -620,6 +621,7 @@ def get_settings():
                 "time_format": get_setting(c, "time_format", "24h"),
                 "multi_project_invoice": get_setting(c, "multi_project_invoice", "0") == "1",
                 "github_repo": get_setting(c, "github_repo", ""),
+                "onboarding_done": get_setting(c, "onboarding_done", "0") == "1",
                 "version": VERSION}
 
 
@@ -639,6 +641,8 @@ def put_settings(body: SettingsIn):
             set_setting(c, "github_repo", repo)
         if body.time_format is not None:
             set_setting(c, "time_format", body.time_format)
+        if body.onboarding_done is not None:
+            set_setting(c, "onboarding_done", "1" if body.onboarding_done else "0")
         if body.stop_on_sleep is not None:
             set_setting(c, "stop_on_sleep", "1" if body.stop_on_sleep else "0")
         if body.multi_project_invoice is not None:
@@ -654,7 +658,8 @@ def put_settings(body: SettingsIn):
                 "stop_on_sleep": get_setting(c, "stop_on_sleep", "0") == "1",
                 "time_format": get_setting(c, "time_format", "24h"),
                 "multi_project_invoice": get_setting(c, "multi_project_invoice", "0") == "1",
-                "github_repo": get_setting(c, "github_repo", "")}
+                "github_repo": get_setting(c, "github_repo", ""),
+                "onboarding_done": get_setting(c, "onboarding_done", "0") == "1"}
 
 
 @app.post("/api/export")
@@ -853,7 +858,7 @@ def create_invoice(body: InvoiceIn):
                 raise HTTPException(422, "Fill in your invoice details first (Invoices tab, Invoice settings).")
             num_cfg = numbering(c)
             if not num_cfg["configured"]:
-                raise HTTPException(409, "Invoice numbering is not configured yet (Invoices tab, Numbering).")
+                raise HTTPException(409, "Invoice numbering is not configured yet (Invoices tab, Invoice Numbering).")
 
             ids = list(dict.fromkeys(body.entry_ids))
             rows = c.execute(ENTRY_SQL + f" WHERE e.id IN ({','.join('?' * len(ids))})"

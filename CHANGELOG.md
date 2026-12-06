@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+- **First-run setup guide**: on the first launch (an empty database) a floating orange popup (same orange as *Reset filters*) leads you through the setup, one step at a time, pointing at the next thing to click: *Invoice settings* (your company), then *Invoice Numbering* (both on the Invoices tab; the popup moves on when you close the window), then the *Companies & Projects* tab for *New company name* + *Add company*, then the project name and rate + *Add project*, and finally the Tracker tab asking you to press *Start*. The popup hides while a dialog is open and has a *Skip the setup guide* link. It is stored as the `onboarding_done` setting, so it never returns; databases that already have entries or invoices never see it. If the page is reloaded mid-way it resumes at the first step that is still missing.
+- The **Numbering** button and dialog are now called **Invoice Numbering**.
+- README: the one-line install commands now use `https://github.com/artiomist/Time-Tracker` instead of `OWNER/REPO`.
+
 ## 0.8.0
 - **Settings > GitHub**: shows the repository link (https://github.com/artiomist/Time-Tracker). It is also the built-in default for updates, used when no `TT_GITHUB_REPO`, git remote or Settings value exists.
 - **.gitignore**: `/_versions/` added.
