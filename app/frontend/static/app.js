@@ -720,14 +720,20 @@ async function profileDialog() {
       value: phoneDigits(p.from_phone).length === 10 ? formatPhone(phoneDigits(p.from_phone)) : p.from_phone },
     { type: 'heading', label: 'General' },
     { name: 'currency', label: 'Currency shown in the amount column (e.g. CAD)', value: p.currency || 'CAD' },
-    { name: 'quebec_tax', label: 'Add TPS/TVQ for Quebec', type: 'checkbox', value: !!p.quebec_tax },
-    { type: 'note', label: 'Adds a TPS (5%) line and a TVQ (9.975%) line under the total of new invoices, and a grand total below them.' },
     { name: 'default_language', label: 'Default invoice language', type: 'select', value: p.default_language,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
+    { type: 'heading', label: 'TPS / TVQ (Quebec taxes)' },
+    { name: 'quebec_tax', label: 'Add TPS/TVQ for Quebec', type: 'checkbox', value: !!p.quebec_tax },
+    { type: 'note', label: 'Adds a TPS (5%) line and a TVQ (9.975%) line under the total of new invoices, and a grand total below them. A tax number is printed next to its line, e.g. TPS 5% (123456789123456).' },
+    { name: 'tps_number', label: 'TPS number', value: p.tps_number || '' },
+    { name: 'tvq_number', label: 'TVQ number', value: p.tvq_number || '' },
     { type: 'heading', label: 'Texts (one set per invoice language)' },
     { type: 'tabs', value: p.default_language === 'fr' ? 'fr' : 'en', tabs: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
     ...textFields,
-  ], validate: v => {
+  ], setup: ({ inputs }) => {
+    const sync = () => { inputs.tps_number.disabled = inputs.tvq_number.disabled = !inputs.quebec_tax.checked; };
+    inputs.quebec_tax.addEventListener('change', sync); sync();
+  }, validate: v => {
     const email = v.from_email.trim(), phone = v.from_phone.trim();
     if (email && !EMAIL_RE.test(email)) return 'The email address is not valid (example: name@example.com).';
     if (phone && (phone.match(/\d/g) || []).length !== 10) return 'The phone number needs 10 digits, e.g. (123) 456-7890.';
@@ -738,7 +744,7 @@ async function profileDialog() {
   for (const lg of ['en', 'fr']) texts[lg] = Object.fromEntries(['comments', 'payment', 'contact', 'thanks'].map(k => [k, r[`${lg}_${k}`]]));
   try {
     invProfile = await api('/invoices/profile', { method: 'PUT', body: { ...Object.fromEntries(
-      ['from_name', 'from_tagline', 'from_address', 'from_website', 'from_email', 'from_phone', 'currency', 'default_language'].map(k => [k, r[k]])), quebec_tax: r.quebec_tax, texts } });
+      ['from_name', 'from_tagline', 'from_address', 'from_website', 'from_email', 'from_phone', 'currency', 'default_language', 'tps_number', 'tvq_number'].map(k => [k, r[k]])), quebec_tax: r.quebec_tax, texts } });
   } catch (e) { alert(e.message); return false; }
   renderInvoices();
   return true;
@@ -792,7 +798,8 @@ async function exportInvoice() {
 
   const cur = invProfile.currency ? ' ' + invProfile.currency : '';
   const tps = round2(totalAmount * 0.05), tvq = round2(totalAmount * 0.09975);
-  const taxTxt = invProfile.quebec_tax ? `\nTPS 5%: ${money(tps)}\nTVQ 9.975%: ${money(tvq)}\nGrand total: ${money(round2(totalAmount + tps + tvq))}${cur}` : '';
+  const taxNo = n => (n || '').trim() ? ` (${n.trim()})` : '';
+  const taxTxt = invProfile.quebec_tax ? `\nTPS 5%${taxNo(invProfile.tps_number)}: ${money(tps)}\nTVQ 9.975%${taxNo(invProfile.tvq_number)}: ${money(tvq)}\nGrand total: ${money(round2(totalAmount + tps + tvq))}${cur}` : '';
   const r = await formDialog({ title: 'Export as invoice', ok: 'Create invoice', wide: true, fields: [
     { type: 'preview', compute: () => `Invoice ${invNumbering.next_number}\n${what}\n${byKey.size} lines · ${list.length} entries · ${totalHours.toFixed(2)} h${rateTxt} = ${money(totalAmount)}${cur}${taxTxt}\n\nBill to:\n${to}` },
     { name: 'invoice_date', label: 'Invoice date', type: 'date', value: todayISO(), required: true },

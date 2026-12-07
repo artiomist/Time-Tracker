@@ -12,7 +12,8 @@ snapshot = {
   "lines": [{"date", "description", "hours", "rate", "total"}],
   "total_hours": 2.0, "total_amount": 60.0,
   # optional (invoices made with "Add TPS/TVQ for Quebec" on; absent = no tax lines):
-  "taxes": [{"label": "TPS", "rate": 5.0, "amount": 3.0}, {"label": "TVQ", "rate": 9.975, "amount": 5.99}],
+  "taxes": [{"label": "TPS", "rate": 5.0, "amount": 3.0, "number": "123456789"}, {"label": "TVQ", "rate": 9.975, "amount": 5.99}],
+  # ("number" is the issuer's tax number, optional: with it the line reads "TPS 5% (123456789)")
   "grand_total": 68.99,
 }
 """
@@ -71,6 +72,12 @@ def pct(rate, lang):
     if lang == "fr":
         return s.replace(".", ",") + "\u00a0%"
     return s + "%"
+
+
+def tax_label(t, lang):
+    """'TPS 5% (123456789)' when the tax has a number, else None (the plain label and rate column are used)."""
+    num = (t.get("number") or "").strip()
+    return f"{t['label']} {pct(t['rate'], lang)} ({num})" if num else None
 
 
 def footer_blocks(snap):
@@ -180,10 +187,15 @@ def build_xlsx(snap, path):
         for i, t in enumerate(taxes):
             r = tr + 1 + i
             tax_rows.append(r)
-            ws.cell(row=r, column=2, value=t["label"]).alignment = Alignment(horizontal="right")
-            rate = ws.cell(row=r, column=4, value=round(t["rate"] / 100, 6))
-            rate.number_format = "0%" if abs(t["rate"] - round(t["rate"])) < 1e-9 else "0.000%"
-            ws.cell(row=r, column=5, value=f"=ROUND(E{tr}*D{r},2)").number_format = "#,##0.00"
+            tl = tax_label(t, lang)
+            if tl:  # with a tax number the rate is part of the label, so the formula carries it
+                ws.cell(row=r, column=2, value=tl).alignment = Alignment(horizontal="right")
+                ws.cell(row=r, column=5, value=f"=ROUND(E{tr}*{round(t['rate'] / 100, 6)},2)").number_format = "#,##0.00"
+            else:
+                ws.cell(row=r, column=2, value=t["label"]).alignment = Alignment(horizontal="right")
+                rate = ws.cell(row=r, column=4, value=round(t["rate"] / 100, 6))
+                rate.number_format = "0%" if abs(t["rate"] - round(t["rate"])) < 1e-9 else "0.000%"
+                ws.cell(row=r, column=5, value=f"=ROUND(E{tr}*D{r},2)").number_format = "#,##0.00"
             for col in range(1, 6):
                 c = ws.cell(row=r, column=col)
                 c.font = f_norm
@@ -309,8 +321,9 @@ def build_pdf(snap, path):
     total_idx = len(data) - 1  # the TOTAL row
     taxes = snap.get("taxes") or []
     for t in taxes:  # Quebec TPS / TVQ, straight under the total
-        data.append([Paragraph("", st), Paragraph(escape(t["label"]), st_r), Paragraph("", st),
-                     Paragraph(escape(pct(t["rate"], lang)), st_r), Paragraph(num(t["amount"], lang), st_r)])
+        tl = tax_label(t, lang)
+        data.append([Paragraph("", st), Paragraph(escape(tl or t["label"]), st_r), Paragraph("", st),
+                     Paragraph("" if tl else escape(pct(t["rate"], lang)), st_r), Paragraph(num(t["amount"], lang), st_r)])
     if taxes:
         data.append([Paragraph("", st), Paragraph(escape(lb["grand"]), st_rb), Paragraph("", st),
                      Paragraph("", st), Paragraph(num(snap["grand_total"], lang), st_rb)])

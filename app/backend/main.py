@@ -306,6 +306,8 @@ class ProfileIn(BaseModel):
     from_phone: str = ""
     currency: str = ""
     quebec_tax: bool = False  # add TPS / TVQ lines to new invoices
+    tps_number: str = ""  # printed next to the TPS line when set
+    tvq_number: str = ""  # printed next to the TVQ line when set
     default_language: str = "en"
     texts: dict = {}
 
@@ -696,7 +698,8 @@ def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = Non
 
 # ---------------------------------------------------------------- invoices
 TEXT_KEYS = ("comments", "payment", "contact", "thanks")
-PROFILE_KEYS = ("from_name", "from_tagline", "from_address", "from_website", "from_email", "from_phone", "currency")
+PROFILE_KEYS = ("from_name", "from_tagline", "from_address", "from_website", "from_email", "from_phone", "currency",
+                "tps_number", "tvq_number")
 DEFAULT_CURRENCY = "CAD"
 TPS_RATE, TVQ_RATE = Decimal("0.05"), Decimal("0.09975")  # Quebec: GST (TPS) 5 %, QST (TVQ) 9.975 %, both on the subtotal
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
@@ -813,6 +816,9 @@ def put_profile(body: ProfileIn):
         raise HTTPException(422, "Email is not valid, e.g. name@example.com.")
     data["from_phone"] = clean_phone(data["from_phone"])
     data["currency"] = data["currency"].upper() or DEFAULT_CURRENCY
+    for k, name in (("tps_number", "TPS"), ("tvq_number", "TVQ")):
+        if len(data[k]) > 40 or "\n" in data[k]:
+            raise HTTPException(422, f"{name} number is too long (40 characters at most, one line).")
     data["quebec_tax"] = bool(body.quebec_tax)
     data["default_language"] = body.default_language
     data["texts"] = {lg: {k: str((body.texts.get(lg) or {}).get(k, "")).strip() for k in TEXT_KEYS}
@@ -957,8 +963,8 @@ def create_invoice(body: InvoiceIn):
             grand_total = total_amount
             if profile["quebec_tax"]:  # TPS and TVQ are both computed on the subtotal, each rounded to the cent
                 sub = Decimal(str(total_amount))
-                taxes = [{"label": lb, "rate": float(rate * 100), "amount": money2(sub * rate)}
-                         for lb, rate in (("TPS", TPS_RATE), ("TVQ", TVQ_RATE))]
+                taxes = [{"label": lb, "rate": float(rate * 100), "amount": money2(sub * rate), "number": profile[key]}
+                         for lb, rate, key in (("TPS", TPS_RATE, "tps_number"), ("TVQ", TVQ_RATE, "tvq_number"))]
                 grand_total = money2(sub + sum(Decimal(str(t["amount"])) for t in taxes))
                 snap["taxes"], snap["grand_total"] = taxes, grand_total
             cur = c.execute(
