@@ -12,7 +12,7 @@
 ::| Settings (as KEY=VALUE arguments or environment variables):
 ::|   TT_PORT            port to listen on                                (default: 8432)
 ::|   TT_DB_PATH         full path to the SQLite file                     (default: data\database\timetracker.db)
-::|   TT_IDLE_MINUTES    idle auto-stop (macOS only, ignored on Windows)
+::|   TT_IDLE_MINUTES    stop the timer after this many minutes without keyboard/mouse input (default: 5, 0 = off)
 ::|   TT_PYTHON          use this Python interpreter                      (default: first 3.10+ found)
 ::|   TT_VENV            use another virtual-environment folder           (default: runtime\venv)
 ::|   TT_OFFLINE         1 = never touch the network (skip pip and the update check)   (default: 0)
@@ -278,12 +278,16 @@ if "!NO_UPDATE!"=="1" (
 )
 set "UPD_MODE=auto"
 if "!DRY_RUN!"=="1" set "UPD_MODE=check"
-"!VPY!" "!UPD!" !UPD_MODE! > "!TMPF!" 2>&1
-for /f "usebackq delims=" %%L in ("!TMPF!") do call :upd_line "%%L"
-if "!UPD_RESULT!"=="updated" goto :restart_after_update
-if "!UPD_RESULT!"=="available" call :warn "An update is available (not installed because of --check)."
-if "!UPD_RESULT!"=="current"   call :ok "No update needed."
-if "!UPD_RESULT!"=="error"     call :warn "The update did not run (the app starts as it is)."
+REM The updater may replace this very file. cmd reads a batch file piece by piece, so everything that runs after
+REM the updater is kept in ONE parenthesised block: cmd has read all of it before the updater starts.
+(
+  "!VPY!" "!UPD!" !UPD_MODE! > "!TMPF!" 2>&1
+  for /f "usebackq delims=" %%L in ("!TMPF!") do call :upd_line "%%L"
+  if "!UPD_RESULT!"=="updated" goto :restart_after_update
+  if "!UPD_RESULT!"=="available" call :warn "An update is available - not installed because of --check."
+  if "!UPD_RESULT!"=="current"   call :ok "No update needed."
+  if "!UPD_RESULT!"=="error"     call :warn "The update did not run - the app starts as it is."
+)
 :update_done
 
 REM -- 6. Start --------------------------------------------------------------

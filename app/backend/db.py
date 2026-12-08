@@ -124,6 +124,22 @@ def db_conn():
         conn.close()
 
 
+@contextmanager
+def write_conn():
+    """Like db_conn(), but takes the write lock first (BEGIN IMMEDIATE): read-then-write flows such as
+    stop + start cannot interleave with another writer (menu-bar launcher and browser at the same time)."""
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 # Columns added after 0.5.0: (table, column, definition). Applied to databases created by older versions.
 MIGRATIONS = [
     ("companies", "invoice_person", "TEXT NOT NULL DEFAULT ''"),

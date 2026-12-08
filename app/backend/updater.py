@@ -9,7 +9,8 @@ Where the repository comes from (first match wins):
 An update is available when VERSION.md on the repository's default branch is higher than the local one.
   - git checkout:  `git pull --ff-only`
   - anything else: the branch is downloaded as a zip and copied over the app files. `data/`, `runtime/`
-    and `.git/` are never touched. The previous files are saved in runtime/backups/ first.
+    and `.git/` are never touched. The previous files and a copy of the database are saved in runtime/backups/ first
+    (also for a git update: the database copy).
 Private repository: set TT_GITHUB_TOKEN (a fine-grained token with read access to Contents).
 
 Command line (used by start.sh / start.bat). Every command ends with one line `RESULT:<code>`:
@@ -29,6 +30,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -150,6 +152,36 @@ def _backup():
     return path
 
 
+def _backup_db():
+    """Consistent copy of the database (sqlite backup API: safe while the app runs) taken before any update.
+    -> path, or None when there is no database yet. Keeps the 5 newest."""
+    if not DB_PATH.is_file():
+        return None
+    dest = ROOT / "runtime" / "backups"
+    dest.mkdir(parents=True, exist_ok=True)
+    path = dest / f"db-before-update-v{local_version()}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    src = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=10)
+    try:
+        out = sqlite3.connect(path)
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+    finally:
+        src.close()
+    for old in sorted(dest.glob("db-before-update-*.db"), key=lambda f: f.stat().st_mtime)[:-5]:
+        old.unlink(missing_ok=True)
+    return path
+
+
+def _safe_members(z):
+    """Refuse an archive with an absolute path or a '..' part before anything is written."""
+    for name in z.namelist():
+        parts = Path(name.replace("\\", "/")).parts
+        if name.startswith(("/", "\\")) or ".." in parts or (parts and re.match(r"^[A-Za-z]:", parts[0])):
+            raise RuntimeError(f"the downloaded archive contains an unsafe path: {name}")
+
+
 def _apply_zip(repo, token):
     with tempfile.TemporaryDirectory() as tmp:
         zpath = Path(tmp) / "update.zip"
@@ -159,6 +191,7 @@ def _apply_zip(repo, token):
             shutil.copyfileobj(r, f)
         extract = Path(tmp) / "x"
         with zipfile.ZipFile(zpath) as z:
+            _safe_members(z)
             z.extractall(extract)
         tops = [p for p in extract.iterdir() if p.is_dir()]
         src = tops[0] if len(tops) == 1 else extract
@@ -198,6 +231,12 @@ def update(install_deps=False):
         return info
     token = os.environ.get("TT_GITHUB_TOKEN")
     before = _requirements_sig()
+    try:
+        _backup_db()  # an update never starts without a fresh copy of the data
+    except Exception as e:
+        info["error"] = f"update cancelled: the database could not be backed up first ({e})"
+        info["message"] = info["error"]
+        return info
     try:
         if info["git"] and (ROOT / ".git").exists():
             _apply_git()

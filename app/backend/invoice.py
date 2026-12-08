@@ -26,10 +26,10 @@ from xml.sax.saxutils import escape
 LABELS = {
     "en": {"invoice": "INVOICE", "date": "DATE:", "number": "INVOICE #", "bill_to": "Bill to:",
            "comments": "Comments:", "c_date": "DATE", "c_desc": "DESCRIPTION", "c_hours": "HOURS",
-           "c_rate": "RATE / HOUR", "c_amount": "AMOUNT", "total": "TOTAL", "grand": "GRAND TOTAL", "page": "Page"},
+           "c_rate": "RATE / HOUR", "c_amount": "AMOUNT", "total": "TOTAL", "subtotal": "SUB-TOTAL", "grand": "TOTAL", "page": "Page"},
     "fr": {"invoice": "FACTURE", "date": "DATE :", "number": "FACTURE n°", "bill_to": "Facturer à :",
            "comments": "Commentaires :", "c_date": "DATE", "c_desc": "DESCRIPTION", "c_hours": "HEURES",
-           "c_rate": "PRIX / HEURE", "c_amount": "PRIX", "total": "TOTAL", "grand": "TOTAL GÉNÉRAL", "page": "Page"},
+           "c_rate": "PRIX / HEURE", "c_amount": "PRIX", "total": "TOTAL", "subtotal": "SOUS-TOTAL", "grand": "TOTAL", "page": "Page"},
 }
 LANGUAGES = tuple(LABELS)
 
@@ -48,6 +48,24 @@ def num(v, lang, digits=2):
 
 def lines_of(text):
     return [ln.strip() for ln in (text or "").replace("\r", "").split("\n") if ln.strip()]
+
+
+# The only formulas this file writes. Any other text starting with "=" (a comment, a company name...) is user
+# data and must stay text, or Excel would run it as a formula (formula injection).
+_OWN_FORMULA = re.compile(r"^=(SUM\([CE]\d+:[CE]\d+\)|ROUND\(E\d+\*(D\d+|\d+(\.\d+)?),2\)|E\d+(\+E\d+)*)$")
+
+
+def lock_text_cells(ws):
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value.startswith("=") and not _OWN_FORMULA.match(c.value):
+                c.data_type = "s"
+
+
+def total_label(snap):
+    """The row under the lines: SUB-TOTAL / SOUS-TOTAL when taxes follow it, plain TOTAL otherwise."""
+    lb = labels(snap["language"])
+    return lb["subtotal"] if snap.get("taxes") else lb["total"]
 
 
 def amount_label(snap):
@@ -169,7 +187,7 @@ def build_xlsx(snap, path):
         ws.row_dimensions[r].height = max(15, 13 * math.ceil(max(1, len(ln["description"])) / 58))
     last = first + max(len(snap["lines"]), 1) - 1
     tr = last + 1
-    ws.cell(row=tr, column=2, value=lb["total"]).alignment = Alignment(horizontal="right")
+    ws.cell(row=tr, column=2, value=total_label(snap)).alignment = Alignment(horizontal="right")
     ws.cell(row=tr, column=3, value=f"=SUM(C{first}:C{last})").number_format = "0.00"
     ws.cell(row=tr, column=5, value=f"=SUM(E{first}:E{last})").number_format = "#,##0.00"
     for col in range(1, 6):
@@ -225,6 +243,7 @@ def build_xlsx(snap, path):
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.page_margins.left = ws.page_margins.right = 0.6
     ws.sheet_view.showGridLines = False
+    lock_text_cells(ws)
     wb.calculation.fullCalcOnLoad = True  # totals are formulas: Excel computes them when the file opens
     wb.save(path)
 
@@ -316,7 +335,7 @@ def build_pdf(snap, path):
     for ln in snap["lines"]:
         data.append([Paragraph(ln["date"], st), para(ln["description"]), Paragraph(num(ln["hours"], lang), st_r),
                      Paragraph(num(ln["rate"], lang), st_r), Paragraph(num(ln["total"], lang), st_r)])
-    data.append([Paragraph("", st), Paragraph(lb["total"], st_rb), Paragraph(num(snap["total_hours"], lang), st_rb),
+    data.append([Paragraph("", st), Paragraph(total_label(snap), st_rb), Paragraph(num(snap["total_hours"], lang), st_rb),
                  Paragraph("", st), Paragraph(num(snap["total_amount"], lang), st_rb)])
     total_idx = len(data) - 1  # the TOTAL row
     taxes = snap.get("taxes") or []

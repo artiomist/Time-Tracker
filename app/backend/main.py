@@ -1,9 +1,12 @@
 """Time Tracker: FastAPI backend (single process, raw sqlite3)."""
 import csv
 import io
+import ipaddress
 import json
+import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -16,7 +19,7 @@ from typing import Optional
 
 import sqlite3
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -52,10 +55,54 @@ app = FastAPI(title="Time Tracker", lifespan=lifespan)
 db.init_db()
 
 
+# The app has no login: it is protected by listening on 127.0.0.1 only. That is not enough against a web page
+# you visit in the same browser: such a page can send blind POST/PATCH/DELETE requests to localhost (CSRF), or
+# point its own domain name at 127.0.0.1 (DNS rebinding) and then read everything. The guard below refuses both:
+#   - the Host header must be localhost, an IP address (a domain name cannot be rebound to an IP literal),
+#     or a name listed in TT_ALLOWED_HOSTS (comma separated; for a reverse proxy or a custom hosts entry);
+#   - a request that changes data must come from this same site (Origin / Sec-Fetch-Site), or from no browser at all.
+ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("TT_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
+def host_allowed(host_header):
+    host = (host_header or "").strip().lower()
+    if host.startswith("["):  # [::1]:8432
+        host = host[1:].split("]")[0]
+    elif host.count(":") == 1:  # name:port or 1.2.3.4:port
+        host = host.split(":")[0]
+    if host == "localhost" or host.endswith(".localhost") or host in ALLOWED_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def origin_allowed(request):
+    origin = request.headers.get("origin")
+    if origin is None:  # curl, the menu-bar launcher, same-origin GET: no browser cross-site request
+        return request.headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none")
+    if origin == "null":
+        return False
+    host = origin.split("://", 1)[-1].split("/")[0].lower()
+    return host == (request.headers.get("host") or "").lower()
+
+
 @app.middleware("http")
-async def no_cache(request, call_next):
+async def guard(request, call_next):
+    if not host_allowed(request.headers.get("host")):
+        return JSONResponse({"detail": "Host not allowed. Open the app at http://127.0.0.1:<port> "
+                                       "(or add the name to TT_ALLOWED_HOSTS)."}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not origin_allowed(request):
+        return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
     resp = await call_next(request)
     resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                                               "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
     return resp
 
 
@@ -199,21 +246,51 @@ def resume_seconds_left(r):
 
 # ---------------------------------------------------------------- auto-stop (sleep / idle)
 def system_idle_seconds():
-    """Seconds since the last keyboard/mouse input (macOS only; None when unknown)."""
-    if sys.platform != "darwin":
-        return None
+    """Seconds since the last keyboard/mouse input. macOS: ioreg. Windows: GetLastInputInfo.
+    Linux: the `xprintidle` tool when installed (X11). None when unknown."""
     try:
-        out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True, timeout=3).stdout
-        vals = [int(v) for v in re.findall(r'"HIDIdleTime"\s*=\s*(\d+)', out)]
-        return min(vals) / 1e9 if vals else None
+        if sys.platform == "darwin":
+            out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True, timeout=3).stdout
+            vals = [int(v) for v in re.findall(r'"HIDIdleTime"\s*=\s*(\d+)', out)]
+            return min(vals) / 1e9 if vals else None
+        if sys.platform == "win32":
+            import ctypes
+
+            class LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+            info = LASTINPUTINFO()
+            info.cbSize = ctypes.sizeof(info)
+            if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+                return None
+            ctypes.windll.kernel32.GetTickCount.restype = ctypes.c_uint
+            return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+        if sys.platform.startswith("linux") and shutil.which("xprintidle"):
+            out = subprocess.run(["xprintidle"], capture_output=True, text=True, timeout=3).stdout.strip()
+            return int(out) / 1000.0
     except Exception:
+        pass
+    return None
+
+
+def auto_stop_view(c):
+    """The last automatic stop, for the page: how long the user has been away and whether the time can still
+    be kept (resume: only while that entry is still the last one and not invoiced)."""
+    a = last_auto_stop
+    if not a:
         return None
+    r = c.execute("SELECT * FROM entries WHERE id=?", (a["entry_id"],)).fetchone()
+    if r is None or r["end_time"] is None:
+        return None
+    ended = datetime.fromisoformat(f"{r['date']}T{r['start_time']}") + timedelta(seconds=r["duration_seconds"] or 0)
+    last = last_entry(c)
+    return {**a, "away_seconds": max(0, int((now() - ended).total_seconds())),
+            "can_resume": bool(last and last["id"] == r["id"] and not r["invoiced"])}
 
 
 def auto_stop(at, reason):
     """Stop the running timer as of `at` and remember why, so the page can say so."""
     global last_auto_stop
-    with db.db_conn() as c:
+    with db.write_conn() as c:
         eid = stop_running(c, at=at)
         if eid is None:
             return
@@ -332,6 +409,15 @@ class InvoicePatch(BaseModel):
     paid_on: Optional[str] = None
 
 
+def clean_rate(v):
+    """Hourly rate: None (not set) or a finite number from 0 to 100000, kept to cents."""
+    if v is None:
+        return None
+    if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 or v > 100000:
+        raise HTTPException(422, "The hourly rate must be a number between 0 and 100000.")
+    return round(float(v), 2)
+
+
 def clean_name(s):
     s = (s or "").strip()
     if not s:
@@ -403,7 +489,7 @@ def add_project(body: ProjectIn):
             if not c.execute("SELECT 1 FROM companies WHERE id=?", (body.company_id,)).fetchone():
                 raise HTTPException(404, "Company not found")
             cur = c.execute("INSERT INTO projects(company_id,name,hourly_rate) VALUES (?,?,?)",
-                            (body.company_id, clean_name(body.name), body.hourly_rate))
+                            (body.company_id, clean_name(body.name), clean_rate(body.hourly_rate)))
             return {"id": cur.lastrowid}
     except sqlite3.IntegrityError:
         raise HTTPException(409, "This company already has a project with this name")
@@ -417,7 +503,7 @@ def patch_project(pid: int, body: ProjectPatch):
             if "name" in data:
                 c.execute("UPDATE projects SET name=? WHERE id=?", (clean_name(data["name"]), pid))
             if "hourly_rate" in data:
-                c.execute("UPDATE projects SET hourly_rate=? WHERE id=?", (data["hourly_rate"], pid))
+                c.execute("UPDATE projects SET hourly_rate=? WHERE id=?", (clean_rate(data["hourly_rate"]), pid))
             if "archived" in data:
                 c.execute("UPDATE projects SET archived=? WHERE id=?", (int(bool(data["archived"])), pid))
             for col in ("invoice_person", "invoice_address"):
@@ -453,7 +539,7 @@ def state():
             left = resume_seconds_left(last)
             if left:
                 resumable = {"entry_id": last["id"], "seconds_left": left}
-        return {"running": running, "auto_stopped": None if running else last_auto_stop, "resumable": resumable}
+        return {"running": running, "auto_stopped": None if running else auto_stop_view(c), "resumable": resumable}
 
 
 @app.get("/api/menu")
@@ -474,7 +560,7 @@ def menu():
 def timer_start(body: StartIn):
     global last_auto_stop
     last_auto_stop = None
-    with db.db_conn() as c:
+    with db.write_conn() as c:
         p = c.execute("SELECT archived FROM projects WHERE id=?", (body.project_id,)).fetchone()
         if not p:
             raise HTTPException(404, "Project not found")
@@ -491,7 +577,7 @@ def timer_start(body: StartIn):
 def timer_stop(body: Optional[StopIn] = None):
     global last_auto_stop
     last_auto_stop = None
-    with db.db_conn() as c:
+    with db.write_conn() as c:
         eid = stop_running(c, body.comment if body else None)
         if eid is None:
             raise HTTPException(409, "No timer is running")
@@ -502,7 +588,7 @@ def timer_stop(body: Optional[StopIn] = None):
 def resume_entry(entry_id: int):
     """Reopen the last entry (timer runs again on the same row) if it ended less than 15 minutes ago."""
     global last_auto_stop
-    with db.db_conn() as c:
+    with db.write_conn() as c:
         if c.execute("SELECT 1 FROM entries WHERE end_time IS NULL").fetchone():
             raise HTTPException(409, "A timer is already running")
         if not c.execute("SELECT 1 FROM entries WHERE id=?", (entry_id,)).fetchone():
@@ -510,7 +596,9 @@ def resume_entry(entry_id: int):
         last = last_entry(c)
         if last["id"] != entry_id:
             raise HTTPException(409, "Only the last entry can be resumed")
-        if not resume_seconds_left(last):
+        # After an automatic stop (idle / sleep) the user may keep the time away, however long it was.
+        kept_after_auto = bool(last_auto_stop and last_auto_stop["entry_id"] == entry_id and not last["invoiced"])
+        if not kept_after_auto and not resume_seconds_left(last):
             raise HTTPException(409, "This entry can no longer be resumed (it ended more than 15 minutes ago, or it is invoiced)")
         c.execute("UPDATE entries SET end_time=NULL, duration_seconds=NULL, rounded_minutes=NULL WHERE id=?", (entry_id,))
     last_auto_stop = None
@@ -553,6 +641,9 @@ def patch_entry(entry_id: int, body: EntryPatch):
         if not r:
             raise HTTPException(404, "Entry not found")
         e = dict(r)
+        if e["invoice_id"] and any(data.get(k) for k in ("project_id", "date", "start_time", "end_time")):
+            raise HTTPException(409, "This entry is on an exported invoice, so its project, date and times are locked. "
+                                     "Delete that invoice (Invoices tab) to release the entry first.")
         if "project_id" in data and data["project_id"] is not None:
             if not c.execute("SELECT 1 FROM projects WHERE id=?", (data["project_id"],)).fetchone():
                 raise HTTPException(404, "Project not found")
@@ -600,6 +691,9 @@ def patch_entry(entry_id: int, body: EntryPatch):
 @app.delete("/api/entries/{entry_id}")
 def delete_entry(entry_id: int):
     with db.db_conn() as c:
+        r = c.execute("SELECT invoice_id FROM entries WHERE id=?", (entry_id,)).fetchone()
+        if r and r["invoice_id"]:
+            raise HTTPException(409, "This entry is on an exported invoice. Delete that invoice (Invoices tab) to release it first.")
         c.execute("DELETE FROM entries WHERE id=?", (entry_id,))
     return {"ok": True}
 
@@ -610,7 +704,7 @@ def reveal(path):
         if sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(path)])
         elif sys.platform == "win32":
-            subprocess.Popen(["explorer", f"/select,{path}"])
+            subprocess.Popen(["explorer", "/select,", str(path)])
         elif sys.platform.startswith("linux"):
             subprocess.Popen(["xdg-open", str(Path(path).parent)])
     except OSError:
@@ -627,6 +721,8 @@ def get_settings():
                 "multi_project_invoice": get_setting(c, "multi_project_invoice", "0") == "1",
                 "github_repo": get_setting(c, "github_repo", ""),
                 "onboarding_done": get_setting(c, "onboarding_done", "0") == "1",
+                "idle_minutes": IDLE_LIMIT // 60,
+                "idle_supported": system_idle_seconds() is not None,
                 "version": VERSION}
 
 
@@ -667,6 +763,12 @@ def put_settings(body: SettingsIn):
                 "onboarding_done": get_setting(c, "onboarding_done", "0") == "1"}
 
 
+def csv_safe(v):
+    """A cell that starts with = + - @ (or a tab / CR) is run as a formula by Excel: prefix it with an apostrophe."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
 @app.post("/api/export")
 def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = None,
                date_from: Optional[str] = None, date_to: Optional[str] = None,
@@ -685,13 +787,13 @@ def export_csv(company_id: Optional[int] = None, project_id: Optional[int] = Non
                     "Invoice", "Paid"])
         for r in rows:
             rate = r["hourly_rate"]
-            w.writerow([r["company_name"], r["project_name"], r["date"], r["start_time"][:5], r["end_time"][:5],
+            w.writerow([csv_safe(r["company_name"]), csv_safe(r["project_name"]), r["date"], r["start_time"][:5], r["end_time"][:5],
                         round(r["duration_seconds"] / 60, 1), r["rounded_minutes"],
                         round(r["rounded_minutes"] / 60, 2),
                         "" if rate is None else rate,
                         "" if rate is None else round(r["rounded_minutes"] / 60 * rate, 2),
-                        r["comment"], "yes" if r["invoiced"] else "no",
-                        r["invoice_number"] or "", "yes" if r["paid"] else "no"])
+                        csv_safe(r["comment"]), "yes" if r["invoiced"] else "no",
+                        csv_safe(r["invoice_number"]), "yes" if r["paid"] else "no"])
     reveal(path)
     return {"path": str(path), "rows": len(rows)}
 

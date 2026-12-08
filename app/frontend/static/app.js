@@ -85,12 +85,21 @@ function h(tag, props = {}, ...kids) {
   return e;
 }
 
+function setOffline(off) { const b = $('#offlineBar'); if (b) b.hidden = !off; }
+
 async function api(path, opts = {}) {
-  const r = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  let r;
+  try {
+    r = await fetch('/api' + path, {
+      method: opts.method || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch {  // the server stopped, restarted or the network is gone
+    setOffline(true);
+    throw new Error('Cannot reach the Time Tracker server. Nothing was saved by this action. Is the app still running?');
+  }
+  setOffline(false);
   if (!r.ok) {
     let msg = r.statusText;
     try { const j = await r.json(); msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail); } catch { /* keep statusText */ }
@@ -112,7 +121,7 @@ function toast(msg) {
 }
 
 // Generic modal: form fields, or just a confirmation. Resolves to values object or null.
-function formDialog({ title, message, fields = [], ok = 'Save', danger = false, wide = false, panels = false, info = false, validate = null, setup = null }) {
+function formDialog({ title, message, fields = [], ok = 'Save', cancel = 'Cancel', danger = false, wide = false, panels = false, info = false, validate = null, setup = null }) {
   return new Promise(resolve => {
     const dlg = $('#dlg');
     let settled = false;
@@ -208,7 +217,7 @@ function formDialog({ title, message, fields = [], ok = 'Save', danger = false, 
       body,
       errBox,
       h('div', { class: 'dlg-actions' },
-        info ? null : h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, 'Cancel'),
+        info ? null : h('button', { type: 'button', class: 'btn', onclick: () => finish(null) }, cancel),
         h('button', { type: 'submit', class: 'btn ' + (danger ? 'danger-solid' : 'primary') }, ok)));
     const raw = () => Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.type === 'checkbox' ? i.checked : i.value]));
     const upd = () => previews.forEach(([f, el]) => { el.textContent = f.compute(raw()); });
@@ -279,8 +288,11 @@ async function loadState() {
 }
 
 // ------------------------------------------------------------ timer
+const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '\u2318' : 'Ctrl';
+
 function renderTimer() {
   const sel = $('#timerProject'), btn = $('#timerBtn'), info = $('#timerInfo');
+  btn.title = `${running ? 'Stop' : 'Start'} the timer (${MOD_KEY}+Enter)`;
   if (running) {
     sel.replaceChildren(h('option', {}, `${running.company_name} — ${running.project_name}`));
     sel.disabled = true;
@@ -322,6 +334,23 @@ async function toggleTimer() {
   });
 }
 
+// The server stopped the timer by itself (no keyboard/mouse activity, or the computer slept): ask once what to do
+// with the time away. "Resume" keeps it (the timer simply continues on the same entry); "Keep stopped" leaves it out.
+async function promptAutoStop() {
+  const a = autoStopped;
+  if (running || !a || $('#dlg').open) return;  // a dialog is open: try again on the next refresh
+  const key = `${a.entry_id}@${a.end_time}`;
+  if (lsGet('tt.promptedStop') === key) return;
+  lsSet('tt.promptedStop', key);
+  const away = Math.max(1, Math.round((a.away_seconds || 0) / 60));
+  const msg = a.message.replace(/\b\d{2}:\d{2}\b/, fmtTime);
+  if (!a.can_resume) { await infoDialog('Timer stopped automatically', `${msg} You have been away for about ${away} min.`); return; }
+  const keep = await formDialog({ title: 'Welcome back: the timer was stopped',
+    message: `${msg} You have been away for about ${away} min. Keep that time on this entry, or leave it out?`,
+    ok: `Keep ${away} min and resume`, cancel: 'Leave it out (stay stopped)' });
+  if (keep) await resumeEntry({ id: a.entry_id });
+}
+
 async function resumeEntry(e) {
   await act(async () => {
     await api(`/entries/${e.id}/resume`, { method: 'POST' });
@@ -334,6 +363,7 @@ async function resync() {
   try { await loadState(); } catch { return; }
   if ((running ? running.id : null) !== before) { renderTimer(); loadEntries(); }
   else if ((resumable ? resumable.id : null) !== resBefore) renderEntries();
+  promptAutoStop();
 }
 
 // ------------------------------------------------------------ entries
@@ -433,7 +463,7 @@ function entryRow(e) {
     h('td', { class: 'actions' },
       resumable && resumable.id === e.id ? iconBtn('play', 'Resume this entry', 'resume', () => resumeEntry(e)) : null,
       iconBtn('edit', 'Edit', '', () => entryDialog(e)),
-      iconBtn('trash', 'Delete', 'danger', () => deleteEntry(e))));
+      e.invoice_id ? null : iconBtn('trash', 'Delete', 'danger', () => deleteEntry(e))));
 }
 
 // Visual grouping only: per day, entries of the same project are kept together and, when there are
@@ -480,12 +510,16 @@ async function entryDialog(e) {
     end_time: e && e.end_time ? e.end_time.slice(0, 5) : '10:00',
     comment: e ? e.comment : '',
   };
-  const fields = [
-    { name: 'project_id', label: 'Project', type: 'select', groups: projectGroups(init.project_id), value: init.project_id },
-    { name: 'date', label: 'Date', type: 'date', value: init.date, required: true },
-    { name: 'start_time', label: 'Start', type: 'time', value: init.start_time, required: true },
-  ];
-  if (!e || e.end_time) fields.push({ name: 'end_time', label: 'End', type: 'time', value: init.end_time, required: true });
+  const locked = !!(e && e.invoice_id);  // on an exported invoice: only the comment can change
+  const fields = [];
+  if (locked) fields.push({ type: 'note', label: `This entry is on invoice ${e.invoice_number}, so its project, date and times are locked. Delete the invoice (Invoices tab) to release it.` });
+  else {
+    fields.push(
+      { name: 'project_id', label: 'Project', type: 'select', groups: projectGroups(init.project_id), value: init.project_id },
+      { name: 'date', label: 'Date', type: 'date', value: init.date, required: true },
+      { name: 'start_time', label: 'Start', type: 'time', value: init.start_time, required: true });
+    if (!e || e.end_time) fields.push({ name: 'end_time', label: 'End', type: 'time', value: init.end_time, required: true });
+  }
   fields.push({ name: 'comment', label: 'What was done', type: 'textarea', value: init.comment });
 
   const validate = e ? null : v => v.end_time <= v.start_time ? 'The end time must be later than the start time.' : null;
@@ -724,7 +758,7 @@ async function profileDialog() {
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
     { type: 'heading', label: 'TPS / TVQ (Quebec taxes)' },
     { name: 'quebec_tax', label: 'Add TPS/TVQ for Quebec', type: 'checkbox', value: !!p.quebec_tax },
-    { type: 'note', label: 'Adds a TPS (5%) line and a TVQ (9.975%) line under the total of new invoices, and a grand total below them. A tax number is printed next to its line, e.g. TPS 5% (123456789123456).' },
+    { type: 'note', label: 'Adds a TPS (5%) line and a TVQ (9.975%) line under the total of new invoices, and a total below them (the line above them is then called Sub-total / Sous-total). A tax number is printed next to its line, e.g. TPS 5% (123456789123456).' },
     { name: 'tps_number', label: 'TPS number', value: p.tps_number || '' },
     { name: 'tvq_number', label: 'TVQ number', value: p.tvq_number || '' },
     { type: 'heading', label: 'Texts (one set per invoice language)' },
@@ -799,9 +833,9 @@ async function exportInvoice() {
   const cur = invProfile.currency ? ' ' + invProfile.currency : '';
   const tps = round2(totalAmount * 0.05), tvq = round2(totalAmount * 0.09975);
   const taxNo = n => (n || '').trim() ? ` (${n.trim()})` : '';
-  const taxTxt = invProfile.quebec_tax ? `\nTPS 5%${taxNo(invProfile.tps_number)}: ${money(tps)}\nTVQ 9.975%${taxNo(invProfile.tvq_number)}: ${money(tvq)}\nGrand total: ${money(round2(totalAmount + tps + tvq))}${cur}` : '';
+  const taxTxt = invProfile.quebec_tax ? `\nTPS 5%${taxNo(invProfile.tps_number)}: ${money(tps)}\nTVQ 9.975%${taxNo(invProfile.tvq_number)}: ${money(tvq)}\nTotal: ${money(round2(totalAmount + tps + tvq))}${cur}` : '';
   const r = await formDialog({ title: 'Export as invoice', ok: 'Create invoice', wide: true, fields: [
-    { type: 'preview', compute: () => `Invoice ${invNumbering.next_number}\n${what}\n${byKey.size} lines · ${list.length} entries · ${totalHours.toFixed(2)} h${rateTxt} = ${money(totalAmount)}${cur}${taxTxt}\n\nBill to:\n${to}` },
+    { type: 'preview', compute: () => `Invoice ${invNumbering.next_number}\n${what}\n${byKey.size} lines · ${list.length} entries · ${totalHours.toFixed(2)} h${rateTxt} = ${money(totalAmount)}${cur}${invProfile.quebec_tax ? ' (sub-total)' : ''}${taxTxt}\n\nBill to:\n${to}` },
     { name: 'invoice_date', label: 'Invoice date', type: 'date', value: todayISO(), required: true },
     { name: 'language', label: 'Language', type: 'select', value: lang,
       options: [{ value: 'en', label: 'English' }, { value: 'fr', label: 'Français' }] },
@@ -885,6 +919,7 @@ function settingsDialog() {
       h('label', { class: 'field' }, h('span', {}, 'Time format'), fmt),
       h('label', { class: 'check' }, sleep, 'Stop on sleep'),
       h('p', { class: 'muted hint' }, 'End the running timer at the moment the computer goes to sleep. Off by default.'),
+      h('p', { class: 'muted hint' }, `Keyboard: ${MOD_KEY}+Enter starts or stops the timer. ` + (!settings.idle_minutes ? 'Idle detection is off (TT_IDLE_MINUTES=0).' : !settings.idle_supported ? 'Idle detection is not available on this computer (Linux needs the xprintidle tool).' : `Idle detection stops the timer after ${settings.idle_minutes} min without keyboard or mouse; when you come back you are asked whether to keep or leave out that time.`)),
       h('label', { class: 'check' }, multi, 'Invoice several projects at once'),
       h('p', { class: 'muted hint' }, 'Lets one invoice cover several projects of the same company (one line per date and project, each at its own rate). Off by default: an invoice covers one project.')),
     h('hr', { class: 'divider' }),
@@ -995,6 +1030,13 @@ function showTab(name) {
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
 $('#timerBtn').addEventListener('click', async () => { await toggleTimer(); if (running) guideNext('start'); });
+// Ctrl+Enter (Cmd+Enter on a Mac) starts / stops the timer from anywhere in the page, also while typing the comment.
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter' || !(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey || ev.repeat) return;
+  if ($('#dlg').open) return;
+  ev.preventDefault();
+  $('#timerBtn').click();
+});
 $('#timerComment').addEventListener('change', () => {
   if (running) act(() => api('/entries/' + running.id, { method: 'PATCH', body: { comment: $('#timerComment').value } }));
 });
@@ -1032,6 +1074,7 @@ $('#addCompanyForm').addEventListener('submit', ev => {
     $('#appVersion').textContent = 'v' + s.version;
     renderFilterSelects(); renderTimer(); renderSetup(); tick();
     await loadEntries();
+    promptAutoStop();
     await guideInit();
   });
   setInterval(tick, 1000);

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0
+**Invoices**
+- With **Add TPS/TVQ** on, the row under the lines is now **SUB-TOTAL** (**SOUS-TOTAL** in French) and the last row is **TOTAL** (it was GRAND TOTAL / TOTAL GÉNÉRAL), in the Excel file, the PDF and the export preview. Without taxes the row stays **TOTAL**, as before. The label follows the invoice language, and old invoices (rendered from their saved snapshot) change the same way.
+
+**Timer**
+- **Keyboard shortcut**: Ctrl+Enter (Cmd+Enter on a Mac) starts or stops the timer, also while typing the comment. It is ignored while a dialog is open. The Start/Stop button shows it as a tooltip, and Settings mentions it.
+- **Idle prompt**: after an automatic stop (no keyboard/mouse for `TT_IDLE_MINUTES`, or sleep with *Stop on sleep*) the page asks, once, when you come back: *Keep N min and resume* (the timer continues on the same entry, so the time away is counted) or *Leave it out*. Resuming after an automatic stop works however long you were away, as long as it is still the last entry and not invoiced. Nothing changes if you ignore it: the timer stays stopped at the last activity, as before.
+- **Idle detection now also works on Windows** (`GetLastInputInfo`) and on Linux when the `xprintidle` tool is installed; before it was macOS only. Untested on real Windows/Linux machines: if it misbehaves, `TT_IDLE_MINUTES=0` turns it off.
+- Start / stop / resume / auto-stop now take the database write lock first (`BEGIN IMMEDIATE`), so the menu-bar launcher and the browser can no longer race each other into a `500` (two timers started at the same moment).
+
+**Safety**
+- **Cross-site protection**: the server refuses requests whose `Host` is a domain name (DNS rebinding) and data-changing requests that come from another website (CSRF). Open the app at `http://127.0.0.1:<port>` or `localhost`; any IP address works; add other names with `TT_ALLOWED_HOSTS=name1,name2`. Also added `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options` and `Referrer-Policy` headers.
+- **Excel formula injection**: a comment, company or project name starting with `=` is kept as text in the invoice Excel file, and gets a leading apostrophe in the CSV export (before, Excel could have run it as a formula).
+- **Entries on an invoice are frozen**: their project, date and times can no longer be edited and they cannot be deleted (only the comment and *Paid* can change), so an invoice and its entries can no longer disagree. The Edit dialog explains it and the trash icon is hidden. Delete the invoice to release them.
+- **Hourly rate** must be a number from 0 to 100000 (negative, NaN and absurd values are refused).
+- **Database backup before every update** (zip or git): `runtime/backups/db-before-update-v<version>-<date>.db`, the 5 newest are kept; an update is cancelled if the backup fails. The downloaded update archive is checked for `..` / absolute paths before extraction.
+- **Offline banner**: a red bar appears when the page cannot reach the server (stopped or restarting) and disappears by itself; a running timer is kept by the server, so no time is lost.
+- Windows: *Show in Explorer* passes the path as its own argument (paths with commas or accents); `start.bat` keeps everything after the updater in one block, because an update can replace `start.bat` while it is running and cmd reads batch files piece by piece.
+- `requirements.txt` has version ranges (next major excluded) instead of bare names.
+
+**Developer**
+- `tests/test_core.py` (`python -m unittest discover -s tests -v`): rounding, midnight spans, money, tax lines and labels, formula injection, the request guard, the updater checks and a full API flow (the API part needs `pip install httpx`).
+- `TODO.md`: what was reviewed and left for later.
+
 ## 0.10.1
 - **Invoice settings > new panel "TPS / TVQ (Quebec taxes)"** (between General and Texts). The *Add TPS/TVQ for Quebec* checkbox moved there from General, followed by two new text boxes, **TPS number** and **TVQ number**. The boxes are editable only while the checkbox is on; what you typed is kept when it is off.
 - **Tax numbers on the invoice**: when a number is filled in, its tax line reads `TPS 5% (123456789123456)` / `TVQ 9.975% (…)` (`TVQ 9,975 % (…)` in French), in the Excel file, the PDF and the *Export as invoice* preview. In that case the rate is part of the label (the Rate column stays empty on that line and the Excel formula carries the rate). A tax with no number prints exactly as before (label, rate column, amount). Numbers are saved with the invoice, so later changes to the settings do not alter old invoices. Up to 40 characters, one line (`422` otherwise).
